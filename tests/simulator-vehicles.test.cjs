@@ -96,3 +96,15 @@ test('an in-progress road-join admission cannot be erased by a lane replan',()=>
  assert.equal(c.path,path);assert.equal(c.pathDistance,150);assert.equal(c.reservation,true);
  c.pathDistance=250;assert(e.replacePath(c,[{x:250,y:0,road:2,lane:0},{x:400,y:0,road:2,lane:0}]));
 });
+test('entrance demand keeps lane and route shares while pairing lanes with reachable destinations',()=>{
+ const {laneAssignment}=require('../js/simulator-vehicles.js');
+ // Left lane 13.5%, two through lanes; left turn 33%, through 62%, right 5% (needs the right lane).
+ const lanes=[13.5,43.5,43],routes=[33,62,5],cost=[[0,1,2],[1,0,1],[2,0,0]];
+ const x=laneAssignment(lanes,routes,cost),sum=a=>a.reduce((s,v)=>s+v,0);
+ x.forEach((row,i)=>assert(Math.abs(sum(row)-lanes[i]/100)<1e-9,'lane share retained'));
+ routes.forEach((share,j)=>assert(Math.abs(sum(x.map(row=>row[j]))-share/100)<1e-3,'route share retained'));
+ assert(x[0][0]>.134,'the left lane carries left turns first');assert(x[0][1]<1e-3&&x[0][2]<1e-6);
+ assert(Math.abs(x[1][0]-(.33-.135))<2e-3,'the remaining left turns come from the adjacent lane, not across two lanes');assert(x[2][0]<1e-3);
+ // Unreachable pairs get nothing; a lane that reaches only one route keeps its whole share there.
+ const y=laneAssignment([50,50],[50,50],[[0,Infinity],[0,0]]);assert.equal(y[0][1],0);assert(Math.abs(y[0][0]-.5)<1e-9);assert(Math.abs(y[1][1]-.5)<1e-3);
+});

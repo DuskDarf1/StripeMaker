@@ -64,6 +64,23 @@
         if(sign.text!=null&&(typeof sign.text!=='string'||sign.text.length>2000))fail('Invalid text element.');
         if(sign.arrowRotation!=null&&!finite(sign.arrowRotation))fail('Invalid arrowhead rotation.');
       }
+      // Custom geometry is embedded in each marking, so undo, sheet storage and
+      // version-1 project files carry it together with its placement.
+      for (const line of d.lines) if (line.style === 'custom') {
+        const c = line.custom, image = c?.image;
+        if (!object(c) || !object(image) || typeof image.src !== 'string' || !/^data:image\/(png|jpeg|webp);base64,/i.test(image.src) ||
+          !finite(image.width) || image.width <= 0 || !finite(image.height) || image.height <= 0 ||
+          !finite(c.imageWidth) || c.imageWidth < .1 || c.imageWidth > 1200 ||
+          !finite(c.imageLength) || c.imageLength < .1 || c.imageLength > 1000 ||
+          !finite(c.loop) || c.loop < .1 || c.loop > 1000) fail('Invalid custom line image or loop point.');
+      }
+      for (const m of d.markings) if (m.type === 'customImage') {
+        const image = m.customImage;
+        if (!object(image) || typeof image.src !== 'string' || !/^data:image\/(png|jpeg|webp);base64,/i.test(image.src) ||
+          !finite(image.width) || image.width <= 0 || !finite(image.height) || image.height <= 0 ||
+          !finite(m.imageWidth) || m.imageWidth < .1 || m.imageWidth > 1000 || !finite(m.imageLength) || m.imageLength < .1 || m.imageLength > 1000 ||
+          !finite(m.imageOffset) || Math.abs(m.imageOffset) > 1000) fail('Invalid custom marking image or dimensions.');
+      }
       for(const key of ['markings','lines','surfaces'])for(const item of d[key])if(item.placementTransform!=null) {
         const t=item.placementTransform;
         if(!object(t)||!['angle','x','y'].every(k=>finite(t[k])))fail('Invalid item placement transform.');
@@ -74,6 +91,8 @@
         if(r.ends.some(e=>!object(e)||!id(e.joint)||![1,-1].includes(e.sign)))fail('Invalid road end.');
         if(r.arcAngle!=null&&(!finite(r.arcAngle)||Math.abs(r.arcAngle)>360))fail('Invalid circular arc angle.');
         if(r.arcJoinFit!=null&&typeof r.arcJoinFit!=='boolean')fail('Invalid arc join fitting.');
+        if(r.sidewalk!=null&&(!['sidewalk','path'].includes(r.sidewalk)||r.lanes!==1))fail('Invalid sidewalk.');
+        if(r.shoulders!=null&&(!r.shoulders||typeof r.shoulders!=='object'||['left','right'].some(k=>r.shoulders[k]!=null&&!(Number.isFinite(r.shoulders[k])&&r.shoulders[k]>=0&&r.shoulders[k]<=30))||![undefined,'asphalt','concrete'].includes(r.shoulders.surface)))fail('Invalid road shoulders.');
         if(r.arcJoinRadius!=null&&(!finite(r.arcJoinRadius)||r.arcJoinRadius<=0))fail('Invalid fitted arc radius.');
         if(r.arcLoop!=null&&(!object(r.arcLoop)||!finite(r.arcLoop.radius)||r.arcLoop.radius<=0||!object(r.arcLoop.heading)||!finite(r.arcLoop.heading.x)||!finite(r.arcLoop.heading.y)||Math.abs(Math.hypot(r.arcLoop.heading.x,r.arcLoop.heading.y)-1)>1e-6||Math.abs(r.arcAngle)!==360))fail('Invalid circular loop.');
         if(Math.abs(r.arcAngle)===360&&!r.arcLoop)fail('Missing circular loop radius.');
@@ -97,7 +116,7 @@
         }
       }
       for(const median of d.medians)if(!Array.isArray(median.points)||median.points.some(p=>!finite(p.x)||!finite(p.y)||
-        (p.curve!=null&&(!object(p.curve)||['in','out'].some(side=>!object(p.curve[side])||!finite(p.curve[side].x)||!finite(p.curve[side].y))))))fail('Invalid median points.');
+        (p.curve!=null&&(!object(p.curve)||['in','out'].some(side=>!object(p.curve[side])||!finite(p.curve[side].x)||!finite(p.curve[side].y))))||!IntersectionGeometry.validNose(p.nose))||!IntersectionGeometry.validPadding(median))fail('Invalid median points.');
       for(const item of d.intersections)if(item.medians!=null&&(!Array.isArray(item.medians)||item.medians.some(m=>!IntersectionGeometry.validIsland(m))))fail('Invalid intersection medians.');
       for(const item of d.intersections)if(item.trafficSignal!=null&&!Signals.validateSaved(item.trafficSignal))fail('Invalid traffic signal configuration.');
       for(const item of d.intersections)if(!Array.isArray(item.approaches)||item.approaches.length<2||item.approaches.some(a=>!object(a)||!finite(a.x)||!finite(a.y)||!finite(a.angle)))fail('Invalid intersection approaches.');
@@ -111,7 +130,71 @@
     if(project.shortcuts!=null&&(!object(project.shortcuts)||Object.values(project.shortcuts).some(v=>typeof v!=='string')))fail('Invalid shortcuts.');
     return project;
   }
-  if(typeof module!=='undefined')module.exports={validate,FORMAT,VERSION};
+  // Validation remains available for diagnostics. Loading is best-effort: keep
+  // the original in projectArchive, and omit only data the current reader cannot use.
+  function prepareImport(project) {
+    inspect(project);
+    if (!object(project) || !Array.isArray(project.sheets) || !project.sheets.length) fail('The project has no readable sheets.');
+    let warning;
+    try { validate(project); return { project, warnings: [] }; }
+    catch (error) { warning = error.message; }
+    const recovered = structuredClone(project), warnings = [warning];
+    const note = message => { if (!warnings.includes(message)) warnings.push(message); };
+    const used = new Set();
+    recovered.sheets = recovered.sheets.filter(sheet => {
+      if (object(sheet) && object(sheet.data) && object(sheet.file)) return true;
+      note('A sheet without readable sheet data or an embedded image was skipped.'); return false;
+    });
+    if (!recovered.sheets.length) fail('The project has no readable sheets.');
+    for (const sheet of recovered.sheets) {
+      if (!id(sheet.id) || used.has(sheet.id)) { sheet.id = 1; while (used.has(sheet.id)) sheet.id++; }
+      used.add(sheet.id);
+      const d = sheet.data;
+      for (const key of RUNTIME_KEYS) delete d[key];
+      if (typeof d.name !== 'string') d.name = 'Imported sheet';
+      if (d.inchesPerPixel != null && (!finite(d.inchesPerPixel) || d.inchesPerPixel <= 0)) delete d.inchesPerPixel;
+      if (d.view != null && (!object(d.view) || !finite(d.view.x) || !finite(d.view.y) || !finite(d.view.scale) || d.view.scale <= 0)) delete d.view;
+      for (const key of COLLECTIONS) d[key] = Array.isArray(d[key]) ? d[key].filter(object) : [];
+      // Isolate schema checks so one broken item does not discard its neighbors.
+      // Reference checks use the roads/joints already recovered for this sheet.
+      const probeData = { name: d.name, ...Object.fromEntries(COLLECTIONS.map(key => [key, []])) };
+      const probe = { format: FORMAT, version: VERSION, selectedSheet: 1, sheets: [{ id: 1, width: 1, height: 1,
+        file: { name: 'probe.png', base64: 'AAAA' }, data: probeData }] };
+      const accepts = (key, item) => {
+        const previous = probeData[key]; probeData[key] = [item];
+        try { validate(probe); return true; }
+        catch (error) { note(`${d.name}: ${error.message}`); return false; }
+        finally { probeData[key] = previous; }
+      };
+      const jointIds = new Set(), roadIds = new Set(), links = new Map();
+      d.joints = d.joints.filter(joint => {
+        const originalLinks = joint.links; joint.links = [];
+        if (jointIds.has(joint.id) || !accepts('joints', joint)) { note(`${d.name}: An invalid or duplicate joint was skipped.`); return false; }
+        jointIds.add(joint.id); links.set(joint, originalLinks); return true;
+      });
+      probeData.joints = d.joints;
+      d.roads = d.roads.filter(road => {
+        if (roadIds.has(road.id) || !accepts('roads', road)) { note(`${d.name}: An invalid or disconnected road was skipped.`); return false; }
+        roadIds.add(road.id); return true;
+      });
+      probeData.roads = d.roads;
+      for (const joint of d.joints) for (const link of Array.isArray(links.get(joint)) ? links.get(joint) : []) {
+        joint.links.push(link);
+        try { validate(probe); } catch (error) { joint.links.pop(); note(`${d.name}: ${error.message}`); }
+      }
+      for (const key of COLLECTIONS) if (!['roads', 'joints'].includes(key)) {
+        const ids = new Set();
+        d[key] = d[key].filter(item => {
+          if (item.id != null && ids.has(item.id)) { note(`${d.name}: A duplicate ${key} item was skipped.`); return false; }
+          if (!accepts(key, item)) return false;
+          if (item.id != null) ids.add(item.id); return true;
+        });
+      }
+    }
+    if (!used.has(recovered.selectedSheet)) recovered.selectedSheet = recovered.sheets[0].id;
+    return { project: recovered, warnings };
+  }
+  if(typeof module!=='undefined')module.exports={validate,prepareImport,FORMAT,VERSION};
   if(typeof document==='undefined')return;
   // Bounded session evidence; never read cookies, arbitrary storage, or file paths.
   const errors=[];
@@ -163,13 +246,17 @@
       project.diagnostics.invalidNumbers=invalidNumbers;
       return project;
     }
+    const loadWarnings = new WeakMap();
     async function load(project,{applySettings=false}={}) {
-      validate(project);
-      const entries=project.sheets.map(s=>{
+      const original = project;
+      const prepared = prepareImport(project);
+      project = prepared.project;
+      const entries=project.sheets.map((s,index)=>{
+        const sourceSheet = original.sheets.find(source => source?.id === s.id) ?? original.sheets[index] ?? s;
         const binary=atob(s.file.base64),bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));
         const archive=structuredClone({project:pick(project,key=>key!=='sheets'),sheet:pick(s,key=>!['data','file','source'].includes(key)),
           file:pick(s.file,key=>!['name','type','lastModified','base64'].includes(key)),
-          unknownData:pick(s.data,key=>!DATA_KEYS.has(key)),originalData:structuredClone(s.data),
+          unknownData:pick(s.data,key=>!DATA_KEYS.has(key)),originalData:structuredClone(sourceSheet.data),
           ...(s.source?{previous:s.source}: {})});
         return {...s,data:structuredClone(pick(s.data,key=>DATA_KEYS.has(key))),projectArchive:archive,file:new File([bytes],s.file.name,{type:s.file.type||'',lastModified:s.file.lastModified??0})};
       });
@@ -189,6 +276,13 @@
         if(typeof s.autoContrast==='boolean')app.settings.set('autoContrast',s.autoContrast);
         if(['all','undo-redo','none'].includes(s.keybindMode))app.settings.set('keybindMode',s.keybindMode);
         app.shortcuts.restore(project.shortcuts??{});
+      }
+      loadWarnings.set(added, prepared.warnings);
+      if (prepared.warnings.length) {
+        const message = 'This project was loaded with errors. Not everything may display or work correctly. Some invalid items may have been skipped. Keep the original JSON file.\n\n' +
+          prepared.warnings.slice(0, 8).join('\n') + (prepared.warnings.length > 8 ? '\nAdditional issues were found.' : '');
+        importStatus.textContent = 'Imported with errors. Some items may be incomplete or unavailable.';
+        window.alert(message);
       }
       return added;
     }
@@ -214,6 +308,7 @@
         if(destination!==app.projects?.active?.id)throw Error('The active project changed. Import the file again into the intended project.');
         const added=await load(project,{applySettings:document.getElementById('projectImportSettings').checked});
         importStatus.textContent=`Imported ${added.length} sheet${added.length===1?'':'s'}. Existing sheets preserved.`;
+        if (loadWarnings.get(added)?.length) importStatus.textContent += ' Loaded with errors; some items may be incomplete or unavailable.';
         if(project.version>VERSION||project.sheets.some(s=>Object.keys(s.data).some(key=>!DATA_KEYS.has(key))))importStatus.textContent+=' Additional data retained for re-export; newer features may not be editable here.';
       } catch(error) {importStatus.textContent='Could not import: '+error.message;}
       finally {input.value='';importButton.disabled=false;}

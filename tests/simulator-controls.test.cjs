@@ -159,3 +159,212 @@ test('a YIELD line on a road feeding a road-to-road merge yields to the through 
  // A signal virtual bar or an intersection-linked line does not attach to the merge.
  assert.equal(V.preparePath(feeder,[{...yieldLine,intersection:'j'}]).movements[0].control,undefined);
 });
+
+test('standalone yield holds before an unjoined crossing and through traffic ignores its waiting entrant',()=>{
+ const make=(id,vertical,station,speed,yielding=false)=>{
+  const xy=s=>vertical?{x:0,y:s-300}:{x:s-300,y:0};
+  const points=[0,200,260,300,400,700].map(s=>({...xy(s),road:id,lane:0,station:s,direction:1,laneWidth:12,level:1}));
+  const control={id:'local-yield',marking:'local-yield',type:'yield',on:[{road:id,lane:0}],level:1,direction:vertical?{x:0,y:1}:{x:1,y:0},
+   points:vertical?[{x:-6,y:-40},{x:6,y:-38}]:[{x:-40,y:-6},{x:-38,y:6}]};
+  const path=V.preparePath(points,yielding?[control]:[]);
+  return {id,path,pathDistance:station,distance:station,speed,driver:B.profile(()=>.5,0),...V.position(path,station)};
+ };
+ const waiting=make(1,false,260-10*381/214/2,0,true),through=make(2,true,120,30);
+ assert(C.priority(waiting,through,1)>0,'yield control, not car ID, gives through priority');
+ const creep={...waiting,pathDistance:waiting.pathDistance+.02,reservation:true};
+ assert(C.priority(creep,through,1)>0,'a virtual merge grant and numerical creep are not an accepted local crossing');
+ const threat=C.threat(waiting,C.scene([waiting,through],1),30,.73/.3048,1);
+ assert(threat,'stopped driver must observe long enough to finish the crossing');
+ assert(threat.distance<.01,'hold with the bumper at the yield line, before the crossing');
+ assert.equal(C.threat(through,C.scene([waiting,through],1),30,.73/.3048,1),null,'through road does not yield to waiting feeder');
+ const entered=make(1,false,295,10,true);entered.reservation=true;entered.localGate={path:entered.path,id:'local-yield',granted:true,entered:true};
+ assert(C.priority(entered,through,1)<0,'an accepted body already entering must clear');
+ assert.equal(C.threat(waiting,C.scene([waiting],1),30,.73/.3048,1),null,'empty yield still imposes no mandatory stop');
+});
+
+test('a yield at a later merge does not reserve against cars still waiting before an earlier merge',()=>{
+ const feeder=crossing(1,true,'yield',-39,0);
+ feeder.path.movements[0].junction.roadMerge=true;
+ const earlier={roadMerge:true,entry:20,exit:21,input:'r:20:0',output:'r:21:0',angle:180,exitAngle:0,mergeBend:30};
+ const target={roadMerge:true,entry:21,exit:22,input:'r:21:0',output:'r:22:0',angle:180,exitAngle:0,mergeBend:0};
+ const points=[[-600,null],[-400,'earlier'],[-250,'earlier'],[-180,'earlier'],[-100,'j'],[0,'j'],[100,'j'],[500,null]]
+  .map(([x,intersection])=>({x,y:0,laneWidth:12,level:1,...(intersection?{intersection,junction:intersection==='earlier'?earlier:target}:{})}));
+ const path=V.preparePath(points),other={id:2,path,pathDistance:320,distance:320,speed:0,driver:B.profile(()=>.5,0),...V.position(path,320)};
+ let holds=C.reservations([feeder,other],1,1.67/.3048,1,.73/.3048,30);
+ assert(!holds.has(feeder.id),'a queue before the upstream merge cannot block the later crossing');
+ assert(feeder.reservation);
+ other.pathDistance=430;other.distance=430;other.speed=30;Object.assign(other,V.position(path,430));
+ delete feeder.reservation;
+ holds=C.reservations([feeder,other],1,1.67/.3048,2,.73/.3048,30);
+ assert(holds.has(feeder.id),'traffic that has entered the earlier merge stays visible');
+});
+
+test('standalone yield admits the physical crossing gap before its unrelated downstream merge',()=>{
+ const junction=(entry)=>({roadMerge:true,entry,exit:entry+10,input:`r:${entry}:0`,output:`r:${entry+10}:0`,angle:180,exitAngle:0,mergeBend:10});
+ const path=(road,vertical,control)=>V.preparePath([0,200,260,300,350,500,700].map(station=>({
+  x:vertical?0:station-300,y:vertical?station-300:0,road,lane:0,station,direction:1,laneWidth:12,level:1,
+  ...(station>=200&&station<=500?{intersection:'merge:'+road,junction:junction(road)}:{})})),control?[{
+   id:'y',marking:'y',type:'yield',on:[{road,lane:0}],level:1,direction:{x:1,y:0},points:[{x:-40,y:-6},{x:-38,y:6}]}]:[]);
+ const own=path(1,false,true),other=path(2,true,false);
+ const car=(id,path,d,speed)=>({id,path,pathDistance:d,distance:d,speed,driver:B.profile(()=>.5,0),...V.position(path,d)});
+ const a=car(1,own,260-10*381/214/2,0),b=car(2,other,120,30);
+ const holds=C.reservations([a,b],1,1.67/.3048,0,.73/.3048,30);
+ assert(holds.has(a.id),'different merge IDs do not hide the actual crossing hazard');
+ assert(holds.get(a.id).gap<7,'hold remains at the painted line');assert(!holds.has(b.id),'uncontrolled circulating road keeps moving');
+ b.pathDistance=500;Object.assign(b,V.position(b.path,500));
+ assert(!C.reservations([a,b],1,1.67/.3048,1,.73/.3048,30).has(a.id),'yield releases after the crossing body clears');
+ // Static legal geometry identifies the full first crossing independently of
+ // the current traffic, and does not claim a later disjoint crossing.
+ const distant=V.preparePath(other.points.map(p=>({...p,x:p.x+50,road:3})));
+ const catalog=[{path:other},{path:distant}];
+ const isolated=car(1,own,260-10*381/214/2,0);
+ C.reservations([isolated],1,1.67/.3048,2,.73/.3048,30,new Map(),catalog);
+ const window=isolated.localWindows.values[0];
+ assert(window.end>300,'retain permission until the actual crossing has cleared, even with a set-back line');
+ assert(window.end<350,'do not reserve the unrelated next crossing');
+ const second={...own.controls[0],id:'second-yield',marking:'second-yield',points:[{x:-10,y:-6},{x:-8,y:6}]};
+ const pairedPath=V.preparePath(own.points,[own.controls[0],second]),paired=car(4,pairedPath,200,0);
+ C.reservations([paired],1,1.67/.3048,2,.73/.3048,30,new Map(),catalog);
+ assert.equal(paired.localWindows.values.length,1,'overlapping yield lines are one continuous crossing admission');
+ assert.deepEqual(paired.localWindows.values[0].ids,[own.controls[0].id,second.id]);
+ // A different accepted crossing farther along this route imposes a real
+ // future hold, while the current yield still has a clear gap to enter.
+ const remoteControl={id:'remote',marking:'remote',type:'yield',on:[{road:99,lane:0}],level:1,
+  direction:{x:0,y:1},points:[{x:194,y:-40},{x:206,y:-38}]};
+ const remotePath=V.preparePath(other.points.map(p=>({...p,x:p.x+200,road:99})),[remoteControl]);
+ const remote=car(9,remotePath,290,0),held=car(10,own,240,0);
+ remote.localGate={path:remotePath,id:remoteControl.id,granted:true,entered:true};
+ const distantHold=C.reservations([held,remote],1,1.67/.3048,2,.73/.3048,30,new Map(),[{path:own},{path:other},{path:remotePath}]);
+ assert(distantHold.has(held.id),'later occupied crossing still imposes a hold');
+ assert(distantHold.get(held.id).gap>100,'hold belongs to the later crossing');
+ assert(held.localGate.granted,'distant hold must not cancel admission at the current clear yield');
+ isolated.pathDistance=261;isolated.distance=261;Object.assign(isolated,V.position(own,261));
+ const approaching=car(2,other,120,30);
+ const later=C.reservations([isolated,approaching],1,1.67/.3048,3,.73/.3048,30,new Map(),catalog);
+ assert(isolated.localGate.entered);assert(later.has(approaching.id),'later arrivals hold before the actual crossing');
+ assert.equal(C.threat(isolated,C.scene([isolated,approaching],1),30,.73/.3048,1),null,'coarse sensing cannot cancel current physical crossing admission');
+ const safeHold=approaching.pathDistance+later.get(approaching.id).gap-(approaching.driver.jamGap/.3048);
+ approaching.pathDistance=safeHold;approaching.distance=safeHold;approaching.speed=0;Object.assign(approaching,V.position(other,safeHold));
+ const stillHeld=C.reservations([isolated,approaching],1,1.67/.3048,4,.73/.3048,30,new Map(),catalog);
+ assert(stillHeld.has(approaching.id),'resting at the safe hold is not occupation of the crossing');
+ assert(!stillHeld.has(isolated.id),'safe hold must not make the accepted entrant yield back');
+});
+
+
+test('merge priority never adopts a yield after the receiving join or on an unrelated earlier road',()=>{
+ const tag={intersection:'road-merge:9',junction:{roadMerge:true,entry:23,exit:24,input:'r:23:0',output:'r:24:0',angle:180,exitAngle:0,mergeBend:0}};
+ const points=[{x:0,y:0,road:7,station:0},{x:50,y:0,road:7,station:50},
+  {x:50,y:0,road:23,station:0},{x:100,y:0,road:23,station:50,...tag},{x:200,y:0,road:23,station:150,...tag},
+  {x:200,y:0,road:24,station:0,...tag},{x:280,y:0,road:24,station:80,...tag},{x:400,y:0,road:24,station:200}]
+  .map(p=>({...p,lane:0,laneWidth:12,level:1,direction:1}));
+ const control=(road,x)=>({id:'yield-'+road,marking:'yield-'+road,type:'yield',on:[{road,lane:0}],level:1,direction:{x:1,y:0},points:[{x,y:-6},{x:x+2,y:6}]});
+ for(const controls of [[control(7,20)],[control(24,240)],[control(7,20),control(24,240)]])
+  assert.equal(V.preparePath(points,controls).movements[0].control,undefined,'only this incoming lane can set merge priority');
+ assert.equal(V.preparePath(points,[control(7,20),control(23,120),control(24,240)]).movements[0].control.marking,'yield-23');
+});
+
+test('a stopped upstream queue cannot claim a future crossing through its stationary leader',()=>{
+ const minor=crossing(1,true,'yield',-39,0),main=crossing(2,false,null,-100,0);
+ let holds=C.reservations([minor,main],1,1.67/.3048,0,.73/.3048,30);
+ assert(holds.has(minor.id),'an unconstrained car can accelerate into the crossing');
+ delete minor.reservation;delete main.reservation;
+ const observations=new Map([[main.id,{gap:7,car:{id:3,speed:0}}]]);
+ holds=C.reservations([minor,main],1,1.67/.3048,1,.73/.3048,30,observations);
+ assert(!holds.has(minor.id),'following forecast cannot drive through a stopped leader');
+ main.pathDistance=1000;Object.assign(main,V.position(main.path,1000));
+ holds=C.reservations([minor,main],1,1.67/.3048,2,.73/.3048,30,observations);
+ assert(holds.has(minor.id),'a stationary body already occupying the crossing still blocks it');
+});
+
+test('merge clearance never makes an ahead vehicle yield to its own following queue',()=>{
+ // Different incoming movement identities persist along the shared receiving
+ // stream; actual leader observations identify its physical queue order.
+ const ahead=crossing(1,true,'yield',-39,0),rear=crossing(2,false,null,-70,0);
+ let holds=C.reservations([ahead,rear],1,1.67/.3048,0,.73/.3048,30);
+ assert(holds.has(ahead.id),'control case has a crossing claim');
+ delete ahead.reservation;delete rear.reservation;
+ const observations=new Map([[rear.id,{car:{id:3,speed:0},gap:7}],[3,{car:ahead,gap:7}]]);
+ holds=C.reservations([ahead,rear],1,1.67/.3048,1,.73/.3048,30,observations);
+ assert(!holds.has(ahead.id),'a follower several vehicles back cannot block its own leader');
+});
+
+test('merge priority remains available until the rear bumper clears the movement envelope',()=>{
+ for(const ppf of [1,6]){
+  const c={id:1,pixelsPerFoot:ppf,laneWidth:12*ppf,entryIntersection:'merge',path:{movements:[{intersection:'merge',start:0,end:100*ppf,junction:{roadMerge:true}}]}};
+  const half=10*ppf*381/214/2;
+  c.pathDistance=100*ppf+half/2;assert.equal(T.movement(c),c.path.movements[0],'center passing the end must not drop priority while its rear still occupies it');
+  c.pathDistance=100*ppf+half+.001;assert.equal(T.movement(c),undefined);
+ }
+});
+
+test('an accepted road merge remains committed while a downstream hold temporarily clears its reservation flag',()=>{
+ const car=crossing(1,true,'yield',20,0);car.path.movements[0].junction.roadMerge=true;
+ car.entryIntersection='j';car.entryCommitted=true;delete car.reservation;
+ C.reservations([car],1,1.67/.3048,1,.73/.3048,30);
+ assert.equal(car.entryCommitted,true);assert.equal(car.reservation,true,'entered traffic retains its granted clearance');
+});
+
+test('permission at an earlier geometric crossing does not override a later yield at the same lane join',()=>{
+ const tag={intersection:'road-merge:9',junction:{roadMerge:true,entry:23,exit:24,input:'r:23:0',output:'r:24:0',angle:180,exitAngle:0,mergeBend:0}};
+ const points=[{x:0,y:0,road:7,station:0},{x:50,y:0,road:7,station:50},{x:50,y:0,road:23,station:0},
+  {x:100,y:0,road:23,station:50,...tag},{x:200,y:0,road:23,station:150,...tag},{x:200,y:0,road:24,station:0,...tag},{x:300,y:0,road:24,station:100,...tag}]
+  .map(p=>({...p,lane:0,laneWidth:12,level:1,direction:1}));
+ const control=(road,x)=>({id:'y'+road,marking:'y'+road,type:'yield',on:[{road,lane:0}],level:1,direction:{x:1,y:0},points:[{x,y:-6},{x:x+2,y:6}]});
+ const path=V.preparePath(points,[control(7,20),control(23,120)]),old=path.controls[0];
+ const feeder={id:1,path,pathDistance:110,entryIntersection:tag.intersection,laneWidth:12,pixelsPerFoot:1,
+  localWindows:{path,values:[{control:old,distance:20,end:180}]},localGate:{path,id:old.id,granted:true,entered:true}};
+ const through={id:2,path:{...path,controls:[],movements:[{...path.movements[0],control:undefined,junction:{...tag.junction,entry:99,input:'r:99:0'}}]},pathDistance:110,entryIntersection:tag.intersection,laneWidth:12,pixelsPerFoot:1};
+ assert(C.priority(feeder,through)>0,'the current feeder still yields to the uncontrolled stream');
+ assert(C.priority(through,feeder)<0);
+});
+
+test('a stationary yield cycle releases one proven-clear legal movement and holds its peers',()=>{
+ const G=require('../js/simulator-gaps.js');
+ const setup=()=>{
+  const a=crossing(1,true,'yield',-60,0),b=crossing(2,false,null,-60,0);
+  for(const c of [a,b]){c.entryIntersection='j';c.path.movements[0].junction.roadMerge=true;}
+  const cars=[a,b],obstacles=new Map([[a.id,{car:b,gap:7}],[b.id,{car:a,gap:7}]]);
+  const forecast=c=>G.forecast(c,1,30,C.desiredSpeed,null,c.path.length);
+  return {a,b,cars,obstacles,forecast};
+ };
+ let {a,b,cars,obstacles,forecast}=setup();
+ assert.equal(C.releaseYieldCycles(cars,obstacles,new Map(),1,0,forecast),1);
+ assert(b.yieldCourtesy,'uncontrolled through movement goes first');assert(!a.yieldCourtesy);
+ assert(!obstacles.has(b.id));assert.equal(obstacles.get(a.id).car.id,b.id);
+ assert.equal(C.contact(b,b.yieldCourtesy.end-b.pathDistance,a,0,1),null,'accepted path clears the held peer');
+ ({a,b,cars,obstacles,forecast}=setup());
+ const occupied=crossing(3,false,null,0,0);cars.push(occupied);
+ assert.equal(C.releaseYieldCycles(cars,obstacles,new Map(),1,0,forecast),0,'an actual body in the crossing cannot be bypassed');
+ ({a,b,cars,obstacles,forecast}=setup());
+ const approaching=crossing(3,true,null,-210,30);cars.push(approaching);
+ assert.equal(C.releaseYieldCycles(cars,obstacles,new Map(),1,0,forecast),0,'moving outsider timing still blocks unsafe courtesy');
+});
+
+test('local yield forecast does not park the entrant at its cleared prediction endpoint',()=>{
+ const own=V.preparePath([-100,0,40,200].map(x=>({x,y:0,road:1,lane:0,station:x+100,direction:1,laneWidth:12,level:1})),[{
+  id:'y',marking:'y',type:'yield',on:[{road:1,lane:0}],level:1,direction:{x:1,y:0},points:[{x:0,y:-6},{x:2,y:6}]}]);
+ const cross=V.preparePath([-300,-200,0,200].map(y=>({x:35,y,road:2,lane:0,station:y+300,direction:1,laneWidth:12,level:1})));
+ const driver=B.profile(()=>.5,0),a={id:1,path:own,pathDistance:80,speed:30,driver,...V.position(own,80)},
+  b={id:2,path:cross,pathDistance:100,speed:30,driver,...V.position(cross,100)};
+ assert.equal(C.threat(a,C.scene([a,b],1),30,.73/.3048,1),null,'traffic arriving after the local crossing has cleared must not hold the yield');
+});
+test('a bar painted across an approach mouth, or reached at the end of a lane change, still attaches',()=>{
+ // Paint 398-402 straddles the mouth at x=400: its upstream edge is on the road, the bar belongs to the approach lane.
+ const mouth={...gate(),on:[{intersection:'j',approach:'west',lane:'w'}],points:[{x:398,y:-6},{x:402,y:6}]};
+ const ps=points.map(p=>p.intersection?{...p,junction:{...p.junction,input:'w'}}:p);
+ const path=V.preparePath(ps,[mouth]);assert.equal(path.controls.length,1);assert.equal(path.controls[0].distance,400);assert.equal(path.movements[0].entry,400);
+ // A lane change settling from lane 1 into lane 0 on the bar still meets lane 0's line.
+ const settling=[{x:0,y:12,road:1,lane:1,station:0,direction:1,laneWidth:12},{x:299,y:12,road:1,lane:1,station:299,direction:1,laneWidth:12},
+  {x:301,y:0,road:1,lane:0,station:301,direction:1,laneWidth:12},...points.slice(1)];
+ const changed=V.preparePath(settling,[gate()]);assert.equal(changed.controls.length,1);assert(Math.abs(changed.controls[0].distance-Math.hypot(2,12)/2-299)<1e-6);
+});
+test('right of way never admits a car into crossing space another stopped body occupies',()=>{
+ // The cross-street car is past its bar inside the junction but not yet entitled to go
+ // (unserved STOP). The other car may not take a reservation through its body.
+ const blocker=crossing(2,false,'stop',-5,0),arriving=crossing(1,true,null,-60,20);
+ const holds=C.reservations([blocker,arriving],1,1.67/.3048,0,.73/.3048,30);
+ assert(!arriving.reservation,'no reservation through an occupied crossing');assert.equal(holds.get(arriving.id)?.car.id,blocker.id);
+ // Once that body is clear of the path, ordinary admission resumes.
+ const clear=crossing(2,false,'stop',-60,0),again=crossing(1,true,null,-60,20);
+ C.reservations([clear,again],1,1.67/.3048,0,.73/.3048,30);assert(again.reservation);
+});

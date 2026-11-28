@@ -23,6 +23,36 @@
   const BARRIER_FEET = 1.5;
   const END_LINE_INCHES = 6;
   const END_LINE = '#252628';
+  // A tunnel is level -1: drawn as the road is, with its markings slightly
+  // darker on screen (colors scaled; downloads draw them as usual). CSS
+  // filters aren't used: WebKit ignores them on SVG groups.
+  const TUNNEL = -1;
+  const TUNNEL_SHADE = 0.4;
+  function shade(color) {
+    const c = String(color ?? '').trim().toLowerCase(), named = { white: '#ffffff', black: '#000000', yellow: '#ffff00' }[c] ?? c;
+    let m = named.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/);
+    if (m) {
+      const h = m[1].length === 3 ? [...m[1]].map(x => x + x).join('') : m[1];
+      return '#' + [0, 2, 4].map(i => Math.round(parseInt(h.slice(i, i + 2), 16) * TUNNEL_SHADE).toString(16).padStart(2, '0')).join('');
+    }
+    m = named.match(/^rgba?\(([^)]+)\)$/);
+    if (m) { const v = m[1].split(/[ ,/]+/).filter(Boolean); return `rgb(${v.slice(0, 3).map(x => Math.round(parseFloat(x) * TUNNEL_SHADE)).join(',')})`; }
+    return null;
+  }
+  // Darken every painted color under a node (attributes and computed colors).
+  function darken(root) {
+    for (const e of [root, ...root.querySelectorAll('*')]) {
+      if (e.dataset?.tunnelShaded || ['clipPath', 'mask'].includes(e.tagName) || e.closest('clipPath,mask')) continue;
+      for (const attr of ['fill', 'stroke']) {
+        const own = e.getAttribute(attr);
+        const value = own ?? (e.isConnected && e instanceof SVGGeometryElement ? getComputedStyle(e)[attr] : null);
+        if (!value || value === 'none' || value.startsWith('url(')) continue;
+        const dark = shade(value);
+        if (dark) e.setAttribute(attr, dark), e.style?.setProperty(attr, dark);
+      }
+      if (e.dataset) e.dataset.tunnelShaded = '1';
+    }
+  }
 
   const app = window.StripeMaker ??= {};
   const ppf = sheet => 12 / sheet.inchesPerPixel;
@@ -222,7 +252,30 @@
     const decks = sheet.bridges.map(piece => deckOf(sheet, piece, { geometryOf, pairOf, gores: shapes }));
     last = { sheet, gores: shapes, decks };
     const top = Math.max(1, ...decks.map(d => d.piece.level), ...(sheet.intersections ?? []).map(item => item.level ?? 1));
-    if (top === 1) return Object.assign(() => parent, { slot: () => parent, levelOf: () => 1 });
+    const tunnels = decks.filter(d => d.piece.level === TUNNEL);
+    // Tunnel stretches: a darker copy of each road's lines over them, and a
+    // darker group for lateral markings on the ground level there.
+    const tunnelSlot = tunnels.length ? svg('g', { class: 'tunnel' }) : null;
+    // Lateral markings are drawn into the slot after this returns.
+    if (tunnelSlot && !exporting) queueMicrotask(() => darken(tunnelSlot));
+    const inTunnel = (point, road) => tunnels.some(d => (road == null || deckRoads(d).includes(road)) && onDeck(d, point));
+    const drawTunnels = () => {
+      for (const deck of tunnels) {
+        const id = `tunnel-clip-${++cloneCount}`;
+        svg('path', { d: pathData(deck.clip, true) }, svg('clipPath', { id }, parent));
+        if (exporting) continue;
+        const group = svg('g', { class: 'tunnel', 'clip-path': `url(#${id})` }, parent);
+        for (const roadId of deckRoads(deck)) { const drawn = nodes.get(roadId); if (drawn) group.append(copy(drawn.group)); }
+        darken(group);
+      }
+      if (tunnelSlot) parent.append(tunnelSlot);
+    };
+    if (top === 1) {
+      if (!tunnels.length) return Object.assign(() => parent, { slot: () => parent, levelOf: () => 1 });
+      drawTunnels();
+      return Object.assign((point, road, intersection) => (intersection == null && inTunnel(point, road) ? tunnelSlot : parent),
+        { slot: () => parent, levelOf: () => 1 });
+    }
     const shown = shownLevels();
     // Hidden stretches: their roads and gores aren't drawn there on lower levels either.
     const hidden = decks.filter(d => d.piece.level > shown);
@@ -248,12 +301,14 @@
       }
       slots[level] = svg('g', { class: `level${level}` }, parent);
       slots[level].level = level;
+      if (level === 1) drawTunnels();
     }
     // Something on an intersection is on that intersection's level.
     const levelAtPoint = (point, road, intersection) => intersection != null
       ? (sheet.intersections ?? []).find(item => item.id === intersection)?.level ?? 1 : levelOf(decks, point, road);
     return Object.assign((point, road, intersection) => {
       const level = levelAtPoint(point, road, intersection);
+      if (level === 1 && intersection == null && inTunnel(point, road)) return tunnelSlot;
       return level > shown ? null : slots[level];
     }, { slot: level => (level > shown ? null : slots[level]), levelOf: levelAtPoint });
   }
@@ -286,13 +341,15 @@
     };
     const stretch = clipped(deck.clip, group);
     // The deck is concrete: each road's pavement, then its lines, as drawn.
-    const pieces = [deck.g, deck.pg].filter(Boolean).map(x => ({ id: x.road.id, into: stretch }))
-      .concat(deck.companions.map(c => ({ id: c.x.road.id, into: clipped(c.outline, stretch) })));
+    const pieces = [deck.g, deck.pg].filter(Boolean).map(x => ({ id: x.road.id, into: stretch, outline: x.outline }))
+      .concat(deck.companions.map(c => ({ id: c.x.road.id, into: clipped(c.outline, stretch), outline: c.x.outline })));
     // A slightly wide edge keeps the asphalt from showing where pieces meet.
     const pave = (d, into) => svg('path', { d, fill: concrete, stroke: concrete, 'stroke-width': '1.5' }, into);
-    for (const { id, into } of pieces) {
+    for (const { id, into, outline } of pieces) {
       const drawn = nodes.get(id);
       if (drawn) pave(drawn.band.getAttribute('d'), into);
+      // The cross section includes shoulders; pave them as deck too.
+      if (outline?.length > 2) pave(`${pathData(outline)}Z`, into);
     }
     for (const gore of deck.gores) pave(`${pathData(gore.outline)}Z`, stretch);
     for (const { id, into } of pieces) {
@@ -429,7 +486,7 @@
     // The selected bridge's pieces, in the order traffic crosses them.
     const current = () => (sheets.selected?.bridges ?? []).filter(b => spanOf(b) === selected);
     const tell = text => { get('levelsStatus').textContent = text; };
-    const HINT = 'Drag along a road to put that stretch on a bridge a level up (up to 10); keep dragging to carry it on through joined roads. Click a bridge to select it.';
+    const HINT = 'Drag along a road to put that stretch on a bridge a level up (up to 10), or Option/Alt-drag for a tunnel (level -1); keep dragging to carry it on through joined roads. Click a bridge or tunnel to select it.';
     const pairOf = road => app.roadEditor.pairOf(sheets.selected, road);
     const geometries = () => {
       const sheet = sheets.selected, section = app.roadEditor.crossSection(sheet);
@@ -599,6 +656,7 @@
         out.push(levelHere(d.decks, pointAt(g.line, g.along, p.to * g.length)));
         return out;
       })));
+      if (d.tunnel) level = TUNNEL;
       pieces.forEach(p => { p.level = level; });
       return pieces;
     }
@@ -615,7 +673,7 @@
         return;
       }
       event.preventDefault(); event.stopImmediatePropagation();
-      drag = { pointer: event.pointerId, ...top, decks: decks(), x: event.clientX, y: event.clientY, moved: false };
+      drag = { pointer: event.pointerId, ...top, decks: decks(), x: event.clientX, y: event.clientY, moved: false, tunnel: event.altKey };
       workspace.setPointerCapture(event.pointerId);
     }, true);
     workspace.addEventListener('pointermove', event => {
@@ -648,7 +706,7 @@
       made.forEach((piece, i) => Object.assign(piece, { id: i ? crypto.randomUUID() : span, span }));
       (sheet.bridges ??= []).push(...made.filter(p => p.to - p.from > 1e-6));
       selected = span;
-      changed(`Bridge added on level ${made[0].level}${made.length > 1 ? ` across ${made.length} roads` : ''}${made[0].level > shownLevels() ? ' (hidden in Settings)' : ''}.`);
+      changed(made[0].level === TUNNEL ? `Tunnel added${made.length > 1 ? ` across ${made.length} roads` : ''}.` : `Bridge added on level ${made[0].level}${made.length > 1 ? ` across ${made.length} roads` : ''}${made[0].level > shownLevels() ? ' (hidden in Settings)' : ''}.`);
     }, true);
     workspace.addEventListener('pointercancel', event => {
       if (drag && event.pointerId === drag.pointer && !drag.handle) { drag = null; refreshOverlay(); }
@@ -717,8 +775,11 @@
 
     // Panel: level and skew apply to every piece of the bridge.
     get('bridgeLevel').addEventListener('input', event => {
-      const pieces = current(), level = Number(event.target.value);
-      if (!pieces.length || !Number.isInteger(level) || level < 2 || level > LEVELS) return;
+      const pieces = current(), typed = Number(event.target.value);
+      // Stepping below 2 goes straight to the tunnel level (no 0 or 1 here).
+      const level = typed >= -1 && typed < 2 ? TUNNEL : typed;
+      if (typed === 0 || typed === 1) event.target.value = String(TUNNEL);
+      if (!pieces.length || !Number.isInteger(level) || (level < 2 && level !== TUNNEL) || level > LEVELS) return;
       pieces.forEach(piece => { piece.level = level; });
       changed();
     });
@@ -739,7 +800,8 @@
       get('bridgeFields').hidden = !pieces.length || panel.hidden;
       if (pieces.length) {
         const [first] = pieces;
-        get('bridgeTitle').textContent = `Bridge (level ${first.level})`;
+        get('bridgeTitle').textContent = first.level === TUNNEL ? 'Tunnel (level -1)' : `Bridge (level ${first.level})`;
+        get('removeBridge').textContent = first.level === TUNNEL ? 'Remove Tunnel' : 'Remove Bridge';
         get('bridgeLength').textContent = `${Math.round(lengthOf(pieces) / ppf(sheet))} ft long${pieces.length > 1 ? `, across ${pieces.length} roads` : ''}.`;
         if (document.activeElement !== get('bridgeLevel')) get('bridgeLevel').value = String(first.level);
         for (const id of ['bridgeSkew', 'bridgeSkewValue']) if (document.activeElement !== get(id)) get(id).value = String(first.skew ?? 0);

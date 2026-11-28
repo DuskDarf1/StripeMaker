@@ -123,6 +123,7 @@
     entry('leftRight', 'Left and right turn arrow', 'Arrows', 'symbol', { art: 'turnLeftRight', fit: true, repeat: ARROW_SPACING }),
     entry('throughLeftRight', 'Left, right and through arrow', 'Arrows', 'symbol', { art: 'turnThroughLeftRight', fit: true, repeat: ARROW_SPACING }),
     entry('uTurn', 'U-turn arrow', 'Arrows', 'symbol', { art: 'uTurn', repeat: ARROW_SPACING }),
+    entry('uTurnLeft', 'U-turn and left turn arrow', 'Arrows', 'symbol', { art: 'uTurnLeft', repeat: ARROW_SPACING, source: 'Caltrans Figure 3B-24(CA) Type IX' }),
     entry('twoWayLeft', 'Two-way left turn arrows', 'Arrows', 'symbol', { repeat: TWLTL_SPACING, source: '711-001 sheet 8' }),
     entry('mergeLeft', 'Merge arrow (lane ends, merge left)', 'Arrows', 'symbol', { art: 'merge', repeat: ARROW_SPACING }),
     entry('mergeRight', 'Merge arrow (lane ends, merge right)', 'Arrows', 'symbol', { art: 'merge', mirror: true, repeat: ARROW_SPACING }),
@@ -152,10 +153,20 @@
     entry('sharrow', 'Shared lane marking (sharrow)', 'Bicycle', 'symbol', { art: 'sharrow', source: '711-002 sheet 1', note: 'Centered in the travel lane (FDM 223.2.6)' }),
   ];
   // Arrows that can take the roundabout dot: the ones with a stem at their back.
-  for (const item of catalog) if (['through', 'turnLeft', 'turnThroughLeft', 'uTurn', 'turnLeftRight', 'turnThroughLeftRight'].includes(item.art)) item.dot = true;
+  for (const item of catalog) if (['through', 'turnLeft', 'turnThroughLeft', 'uTurn', 'uTurnLeft', 'turnLeftRight', 'turnThroughLeftRight'].includes(item.art)) item.dot = true;
+  for (const item of catalog) if (['throughLeftRight', 'through', 'uTurnLeft'].includes(item.id)) item.dot = true;
+  // Fish-hook lane-use arrows for roundabout approaches (marking.fishhook).
+  // MUTCD 3C.06 / Figure 3C-2 permits them but gives no dimensions and FDOT
+  // has no detail; these are Ohio DOT SCD TC-71.10 sheet 1's dimensioned
+  // Fish-Hook Arrow (Roundabouts), elements 1 left, 2 through, 3 right, with
+  // element 0's dot (the sheet uses it only for the leftmost lane), traced
+  // into assets/markings/ohio.js. Keyed by catalog id, unmirrored.
+  // https://www.dot.state.oh.us/SCDs/Traffic/TC_07110.pdf
+  const FISHHOOK = { through: 'ohThrough', turnLeft: 'ohLeft', turnRight: 'ohRight', throughLeft: 'ohLeftThrough', throughRight: 'ohThroughRight', leftRight: 'ohLeftRight', throughLeftRight: 'ohLeftThroughRight' };
+  for (const item of catalog) if (FISHHOOK[item.id]) item.fishhook = FISHHOOK[item.id];
   const byId = new Map(catalog.map(item => [item.id, item]));
   // Saved roundabout approach arrows are left turn arrows with the dot.
-  const find = type => byId.get(type === 'roundabout' ? 'turnLeft' : ['crosswalkAesthetic', 'crosswalkSpecial'].includes(type) ? 'crosswalk' : type) ?? null;
+  const find = type => type === 'customImage' ? { id: 'customImage', name: 'Custom image marking', kind: 'image', group: 'Custom' } : byId.get(type === 'roundabout' ? 'turnLeft' : ['crosswalkAesthetic', 'crosswalkSpecial'].includes(type) ? 'crosswalk' : type) ?? null;
 
   // Keep older saved aesthetic crossings readable; new ones are ordinary
   // crosswalks with a surface treatment switched on.
@@ -177,7 +188,7 @@
     const s = symbol(id);
     if (!s) return [];
     // Mirroring reverses ring winding; even-odd keeps holes either way.
-    return s.shapes.map(shape => ({ fill: shape.fill ?? fill, rule: 'evenodd', rings: move(shape.rings, dx, dy, flip) }));
+    return s.shapes.map(shape => ({ fill: shape.fill ?? fill, rule: shape.rule ?? 'evenodd', rings: move(shape.rings, dx, dy, flip) }));
   }
 
   // Word messages: letters 8 ft tall; lines read in the direction of travel, the
@@ -358,12 +369,15 @@
   // the left (the central island's side) even for right turns. Composed arrows
   // wider than their lane scale down to fit it (MUTCD Section 3B.20 paragraph 09).
   function arrow(item, marking, lanes) {
-    const s = symbol(item.art);
+    const fish = marking.fishhook && item.fishhook && symbol(item.fishhook) ? item.fishhook : null;
+    const id = fish ?? item.art, mirror = fish ? false : item.mirror;
+    const s = symbol(id);
     if (!s) return { parts: [], length: 0 };
-    let parts = art(item.art, { flip: item.mirror });
-    if (item.dot && (marking.dot || marking.type === 'roundabout') && symbol('roundaboutDot')) {
-      const stem = item.mirror ? -s.stem : s.stem;
-      parts.push(...art('roundaboutDot', { dx: stem }));
+    let parts = art(id, { flip: mirror });
+    if (item.dot && (marking.dot || marking.type === 'roundabout')) {
+      // A fish-hook arrow takes its own drawing's oval; others take 711-001's dot.
+      if (fish && s.oval) parts.push({ fill: WHITE, rule: 'nonzero', rings: [s.oval] });
+      else if (symbol('roundaboutDot')) parts.push(...art('roundaboutDot', { dx: mirror ? -s.stem : s.stem }));
     }
     const lane = lanes?.[0] ? lanes[0].right - lanes[0].left : 12;
     const b = bounds(parts), width = b.x1 - b.x0, room = lane - 1;  // clear of the 6" lines
@@ -447,6 +461,8 @@
   }
 
   function crosswalk(marking, a, b, bars = []) {
+    // Optional yellow crosswalk paint; keep the existing marking geometry.
+    const color = marking.crosswalkColor === 'yellow' ? YELLOW : WHITE;
     const width = Math.max(CROSSWALK.min, Math.min(CROSSWALK.max, marking.width ?? CROSSWALK.width));
     const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
     const u = { x: (b.x - a.x) / length, y: (b.y - a.y) / length }, n = { x: -u.y, y: u.x };
@@ -463,14 +479,21 @@
       const boundary = [[cut(a, -inner, 0), -inner], [cut(b, -inner, length), -inner], [cut(b, inner, length), inner], [cut(a, inner, 0), inner]];
       surface.push(...aesthetic(marking, boundary).map(part => ({ ...part, imageAngle:Math.atan2(u.y,u.x), rings: part.rings.map(r => r.map(([s, o]) => at(s, o))) })));
     }
-    for (const side of [1, -1]) {
+    for (const side of marking.hideTransverse ? [] : [1, -1]) {
       const [o0, o1] = [side * half, side * (half + CROSSWALK.line)];
-      white.push({ fill: WHITE, rule: 'nonzero', rings: [band(o0, o1)] });
+      white.push({ fill: color, rule: 'nonzero', rings: [band(o0, o1)] });
       if (contrast) black.push({ fill: BLACK, rule: 'nonzero', contrast: true, rings: [band(o0 - side * CONTRAST.stopLine, o1 + side * CONTRAST.stopLine)] });
     }
     if (marking.enhanced || marking.type === 'crosswalkSpecial') {
       const forced = marking.forceBars ?? (marking.barDirection === 'perpendicular');
-      if (forced) {
+      // Optional paired treatment splits the existing bar footprint into equal
+      // painted / clear / painted thirds; it does not duplicate full-width bars.
+      // This is a user-requested layout, not the single-bar GDOT T-11A detail.
+      const paired = marking.barStyle === 'pair';
+      const barWidth = paired ? CROSSWALK.bar / 3 : CROSSWALK.bar;
+      const offsets = paired ? [-CROSSWALK.bar / 3, CROSSWALK.bar / 3] : [0];
+      const spacing = Number.isFinite(marking.barSpacing) ? Math.max(.5, Math.min(30, marking.barSpacing)) : CROSSWALK_PARALLEL_SPACING;
+      if (forced || marking.evenBars) {
         // Rotate full vector stripes, then clip them to the crossing. This
         // stays finite and visible even at ±90° (parallel to the crossing).
         const angle = (Number.isFinite(marking.barAngle) ? Math.max(-90,Math.min(90,marking.barAngle)) : 0) * Math.PI / 180;
@@ -478,24 +501,26 @@
         const p = {x:-t.y,y:t.x}, center = {x:(a.x+b.x)/2,y:(a.y+b.y)/2}, boundary = band(-half,half);
         const project = axis => boundary.map(([x,y])=>(x-center.x)*axis.x+(y-center.y)*axis.y);
         const across = project(p), along = project(t), lo = Math.min(...along), hi = Math.max(...along);
-        const first = Math.ceil((Math.min(...across)-CROSSWALK.bar/2+1e-9)/CROSSWALK_PARALLEL_SPACING);
-        const last = Math.floor((Math.max(...across)+CROSSWALK.bar/2-1e-9)/CROSSWALK_PARALLEL_SPACING);
+        const extent = barWidth / 2 + Math.max(...offsets);
+        const first = Math.ceil((Math.min(...across)-extent+1e-9)/spacing);
+        const last = Math.floor((Math.max(...across)+extent-1e-9)/spacing);
         const point = (s,d) => [center.x+p.x*s+t.x*d,center.y+p.y*s+t.y*d];
-        for(let i=first;i<=last;i++) {
-          const s=i*CROSSWALK_PARALLEL_SPACING;
+        for(let i=first;i<=last;i++) for (const offset of offsets) {
+          const s=i*spacing+offset;
           const ring = halfWidth => clipPolygon([point(s-halfWidth,lo),point(s-halfWidth,hi),point(s+halfWidth,hi),point(s+halfWidth,lo)],boundary);
-          const outline = ring(CROSSWALK.bar/2);
+          const outline = ring(barWidth/2);
           if(outline.length<3)continue;
-          white.push({fill:WHITE,rule:'nonzero',rings:[outline]});
-          if(contrast)black.push({fill:BLACK,rule:'nonzero',contrast:true,rings:[ring(CROSSWALK.bar/2+CONTRAST.bar)]});
+          white.push({fill:color,rule:'nonzero',rings:[outline]});
+          if(contrast)black.push({fill:BLACK,rule:'nonzero',contrast:true,rings:[ring(barWidth/2+CONTRAST.bar)]});
         }
-      } else for (const bar of bars) {
+      } else for (const bar of bars) for (const offset of offsets) {
         const t = bar.t, along = t.x * n.x + t.y * n.y;
         if (Math.abs(along) < 0.2) continue;  // nearly parallel to the crosswalk
         const p = { x: -t.y, y: t.x };
         // A bar's ends lie on the transverse lines' inner edges.
         const corners = e => [half, -half].map(o => {
-          const q = { x: bar.x + p.x * e, y: bar.y + p.y * e };
+          const shift = paired ? offset * (bar.width ?? CROSSWALK.bar) / CROSSWALK.bar : 0;
+          const q = { x: bar.x + p.x * (e + shift), y: bar.y + p.y * (e + shift) };
           const l = (o - ((q.x - a.x) * n.x + (q.y - a.y) * n.y)) / along;
           return [q.x + t.x * l, q.y + t.y * l];
         });
@@ -503,10 +528,10 @@
           const [p0, p1] = corners(-e), [q0, q1] = corners(e), points = [p0, p1, q1, q0];
           return points;
         };
-        const barWidth=bar.width??CROSSWALK.bar;
+        const barWidth=(bar.width??CROSSWALK.bar) / (paired ? 3 : 1);
         const outline = ring(barWidth / 2);
         if (outline.length < 3) continue;
-        white.push({ fill: WHITE, rule: 'nonzero', rings: [outline] });
+        white.push({ fill: color, rule: 'nonzero', rings: [outline] });
         if (contrast) black.push({ fill: BLACK, rule: 'nonzero', contrast: true, rings: [ring(barWidth / 2 + CONTRAST.bar)] });
       }
     }
@@ -588,6 +613,11 @@
   function geometry(marking, lanes = [{ left: -6, right: 6 }]) {
     const item = find(marking.type);
     if (!item) return { parts: [], length: 0 };
+    if (item.kind === 'image') {
+      const width = marking.imageWidth ?? 8, length = marking.imageLength ?? 8, offset = marking.imageOffset ?? 0;
+      return { length, parts: marking.customImage ? [{ fill: 'none', rule: 'nonzero',
+        rings: [rect(offset - width / 2, 0, offset + width / 2, length)], image: marking.customImage, imageFit: 'stretch' }] : [] };
+    }
     const left = Math.min(...lanes.map(l => l.left)), right = Math.max(...lanes.map(l => l.right));
     if (item.kind === 'word') return words(marking.text, marking.gap ?? LINE_GAP.min);
     if (item.kind === 'crosswalk') {
@@ -674,7 +704,7 @@
       return { fill: BLACK, rule: 'nonzero', contrast: true, unit: p.unit, rings: [rect(b.x0, b.y0 - CONTRAST.stopLine, b.x1, b.y1 + CONTRAST.stopLine)] };
     };
     // A border is the outline stroked twice its width under the paint.
-    const outline = parts => parts.map(p => ({ ...p, fill: BLACK, contrast: true, stroke: CONTRAST.border * 2 }));
+    const outline = parts => parts.map(p => ({ ...p, image: undefined, fill: BLACK, contrast: true, stroke: CONTRAST.border * 2 }));
     // A block per unit (each line of a message, each arrow of a pair).
     const message = parts => {
       if (marking.contrast !== 'block') return outline(parts);

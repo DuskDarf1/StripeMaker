@@ -159,3 +159,34 @@ Revision 1](https://mutcd.fhwa.dot.gov/pdfs/11th_Editionr1/mutcd11theditionr1hl.
   screen colors are illustrative, not prescribed fabrication details or a
   certification of material chromaticity. They remain a separate surface layer
   beneath the required crosswalk markings.
+
+## Fish-hook arrows (Ohio) and U-turn and left turn arrow (Caltrans)
+
+- **Fish-hook:** Ohio DOT Standard Construction Drawing TC-71.10, Word and
+  Symbol Pavement Markings, sheet 1, "Fish-Hook Arrow (Roundabouts)", revised
+  07-17-2026: https://www.dot.state.oh.us/SCDs/Traffic/TC_07110.pdf
+  - Elements 1 (left), 2 (through), 3 (right) and 0 (dot, leftmost lane only)
+    with an overall-dimension table for each combination.
+  - The detail is drawn compressed along the lane. Its callouts fix separate
+    horizontal (9.67 ft width, 1 ft stem, 4.17 ft to lane center) and vertical
+    (20.67 ft, 8.5 ft, 4.33 ft, 5.5 ft) scales; both are applied, reproducing
+    every callout and the 2.33 x 3.33 ft dot.
+  - The sheet draws left + through (with the stem) and right (with the stem)
+    as separate fills. Through alone uses the shaft's right edge shifted by
+    the 1 ft stem width. Left alone closes the turn's hidden outer corner with
+    a cubic tangent to both edges: the one derived curve.
+  - The table's 7.0 ft for right alone disagrees with the drawn right element
+    (6.07 ft) and with its own through + right row (7.0 ft); the drawing wins.
+  - Built by `scripts/import-ohio-fishhook/build.py` into `ohio.js`.
+- **U-turn and left turn:** Caltrans CTCDC Item 20-16 (CA MUTCD proposal),
+  Figure 3B-24(CA) sheet 2, Type IX (PDF page 4):
+  https://dot.ca.gov/-/media/dot-media/programs/safety-programs/documents/ctcdc/item_20-16_roundabout_markings_a11y.pdf
+  The 1 ft grid measures 9 pt; the red outline strokes are filled and traced
+  (`scripts/import-caltrans-markings/build.py`, into `caltrans.js`), matching
+  the drawn 19.12 x 7.73 ft outline within 0.08 ft (callouts 19.33 x 7.75,
+  rounded). Georgia T-12B Type 6 was also tried and set aside.
+- **Surveyed and not used for fish-hooks:** Caltrans Figure 3C-2(CA), WSDOT
+  PM-3 (legacy), Oregon TM501, Virginia 1340.12 (areas only). Georgia,
+  Wisconsin (SDD 15C07 sheet d) and current WSDOT use standard arrows with a
+  dot instead of fish-hooks.
+- **Not found:** a dimensioned U-turn fish-hook or U-turn-and-through arrow.

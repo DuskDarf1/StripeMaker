@@ -1,0 +1,31 @@
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');const P=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+(async()=>{const webkit=process.env.BROWSER==='webkit',browser=await P[webkit?'webkit':'chromium'].launch({headless:true,...((webkit?process.env.WEBKIT_PATH:process.env.CHROME_PATH)?{executablePath:webkit?process.env.WEBKIT_PATH:process.env.CHROME_PATH}:{})});try{
+const page=await browser.newPage({viewport:{width:1400,height:1000}});const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.log('ERR',e.message)});page.on('console',m=>{if(m.text().startsWith('DORDRECHT'))console.log(m.text())});
+await page.goto(process.env.STRIPEMAKER_URL||'http://127.0.0.1:8876');await page.waitForFunction(()=>StripeMaker.sheets.ready);
+await page.click('button[aria-controls="sheetsMenu"]');await page.click('#blankSheet');await page.waitForFunction(()=>StripeMaker.sheets.selected);
+const fixture=JSON.parse(fs.readFileSync(path.join(__dirname,'fixtures/simulator-dordrecht-yields.json')));
+await page.evaluate(f=>{const A=StripeMaker,s=A.sheets.selected;Object.assign(s,f.data,{width:f.width,height:f.height});A.settings.set('simulationTemperature',f.settings.simulationTemperature);A.roadEditor.render();A.sheets.recenter();A.showEditor('simulatorEditor');const advance=A.simulatorVehicles.Engine.prototype.advance;A.simulatorVehicles.Engine.prototype.advance=function(seconds){window.testEngine=this;return advance.call(this,seconds);};},fixture);
+await page.clock.install();await page.click('#playSimulation');
+const report=await page.evaluate(({seconds,seed:initial})=>{const A=StripeMaker,e=testEngine;e.recoverStuck=()=>{};e.reset();e.nextId=1;let seed=initial;e.random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};A.simulator.refreshOverlay();
+const result={completed:{},maxStop:0,stalls:[],timeline:[],controls:e.controls,overlaps:0,backwardPaths:0,lateCompletions:{},recentProgress:{}},seen=new Set();
+const paths=new WeakSet();
+const detail=c=>({id:c.id,source:c.source,road:c.road,lane:c.lane,station:c.station,speed:c.speed,stopped:c.stoppedSeconds,pathDistance:c.pathDistance,reason:c.situation,entry:c.entryIntersection,hold:c.entryHold,conflict:c.entryConflictLine,committed:c.entryCommitted,reservation:c.reservation,movement:A.simulatorControls.movement(c),future:c.path.movements.filter(m=>m.end>=c.pathDistance).slice(0,4),controls:c.path.controls.map(x=>({road:x.on,marking:x.marking,distance:x.distance}))});
+for(let step=0;step<seconds*20;step++){
+ const before=new Map(e.cars.map(c=>[c.id,c])),distances=new Map(e.cars.map(c=>[c.id,c.distance]));e.advance(.05);if(e.time>seconds-120)for(const c of e.cars)if(distances.has(c.id))result.recentProgress[c.source]=(result.recentProgress[c.source]??0)+Math.max(0,c.distance-distances.get(c.id));const alive=new Set(e.cars.map(c=>c.id));for(const [id,c]of before)if(!alive.has(id)){result.completed[c.source]=(result.completed[c.source]??0)+1;if(e.time>seconds-120)result.lateCompletions[c.source]=(result.lateCompletions[c.source]??0)+1;}
+ for(const c of e.cars){
+  if(!paths.has(c.path)){paths.add(c.path);for(let i=1;i<c.path.points.length;i++){const a=c.path.points[i-1],b=c.path.points[i];if(a.road!=null&&a.road===b.road&&(b.station-a.station)*(b.direction??a.direction??1)<-1e-5)result.backwardPaths++;}}
+  result.maxStop=Math.max(result.maxStop,c.stoppedSeconds??0);if(c.stoppedSeconds>30&&!seen.has(c.id)){seen.add(c.id);const blocked=e.cars.find(o=>o.id===c.situation?.leader||o.id===c.situation?.collision);result.stalls.push({time:e.time,car:detail(c),blocker:blocked?detail(blocked):null});}}
+ if(!result.firstCollision&&(e.collisionInterventions??0)>0){const ids=new Set();for(const c of e.cars)if(c.situation?.collision!=null){ids.add(c.id);ids.add(c.situation.collision);}result.firstCollision={time:e.time,ppf:e.pixelsPerFoot,cars:e.cars.filter(c=>ids.has(c.id)).map(c=>({...c,localWindows:undefined,localGate:c.localGate?{id:c.localGate.id,granted:c.localGate.granted,entered:c.localGate.entered}:null}))};}
+ const C=A.simulatorCollisions,world=C.scene(e.cars,e.pixelsPerFoot);for(const c of e.cars)result.overlaps+=world.query(C.bounds(c,0,e.pixelsPerFoot)).filter(o=>o.id>c.id&&C.overlap(c,o,e.pixelsPerFoot)).length;
+ if(step%1200===0){const entry={time:e.time,cars:e.cars.length,completed:result.completed,stuck:e.cars.filter(c=>c.stoppedSeconds>30).length,interventions:e.collisionInterventions??0};result.timeline.push(structuredClone(entry));console.log('DORDRECHT '+JSON.stringify(entry));}
+}
+result.cars=e.cars.map(detail);result.time=e.time;result.interventions=e.collisionInterventions??0;result.watchdog=e.watchdogRemovals??0;return result;
+},{seconds:Number(process.env.SECONDS||600),seed:Number(process.env.SEED||7)});
+const output=process.env.REPORT||'/tmp/dordrecht-yields.json';
+fs.writeFileSync(output,JSON.stringify({...report,errors},null,2));await page.screenshot({path:output.replace(/\.json$/,'.png')});console.log(JSON.stringify({time:report.time,completed:report.completed,maxStop:report.maxStop,stalls:report.stalls.length,interventions:report.interventions,overlaps:report.overlaps,backwardPaths:report.backwardPaths,lateCompletions:report.lateCompletions,recentProgress:report.recentProgress,errors}));
+assert.equal(report.watchdog,0);assert.equal(report.overlaps,0);assert.equal(report.backwardPaths,0);
+for(const spawn of fixture.data.vehicleSpawns){const key=spawn.road+':'+(spawn.e??0);assert(report.completed[key]>0,'completed trips from '+key);assert(report.lateCompletions[key]>0||report.recentProgress[key]>100,'continued movement from '+key);}
+const stopped=new Map(report.cars.filter(c=>c.stopped>30).map(c=>[c.id,c]));
+for(const car of stopped.values()){const seen=new Set();let c=car;while(c&&stopped.has(c.id)){assert(!seen.has(c.id),'no permanent following/yield cycle');seen.add(c.id);c=stopped.get(c.reason?.collision??c.reason?.leader);}}
+assert(!report.cars.some(c=>c.stopped>30&&['collision-avoidance','free-road'].includes(c.reason?.reason)),'no permanent collision/free-road lockup');assert.deepEqual(errors,[]);
+}finally{await browser.close();}})().catch(e=>{console.error(e);process.exit(1)});

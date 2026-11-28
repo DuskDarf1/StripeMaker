@@ -149,8 +149,44 @@
     return {front,rear};
   }
   function gap(car,neighbor,ppf) { return neighbor?neighbor.delta-(length(car,ppf)+length(neighbor.car,ppf))/2:Infinity; }
+  const branchTargets=new WeakMap();
+  function branchSamples(path,road,target){
+    if(!path)return [];
+    let targets=branchTargets.get(path);
+    if(!targets){
+      targets=new Map();
+      for(const p of path.points??[])if(p.branches?.length&&Number.isFinite(p.maneuver?.toX)){
+        const key=`${p.road}:${p.maneuver.to}`;
+        if(!targets.has(key))targets.set(key,[]);targets.get(key).push(p);
+      }
+      branchTargets.set(path,targets);
+    }
+    return targets.get(`${road}:${target}`)??[];
+  }
   function safe(car,cars,target,desired,ppf,arrival=0) {
-    const found=neighbors(car,cars,target,arrival,true),frontGap=gap(car,found.front,ppf),rearGap=gap(car,found.rear,ppf);
+    const found=neighbors(car,cars,target,arrival,true);
+    // Separate road IDs can occupy the same receiving lane after a split.
+    // Lane-change admission must see those bodies in the target corridor,
+    // rather than treating the nominal road/lane as empty.
+    const samples=branchSamples(car.path,car.road,target);
+    if(samples?.length){
+      let at=0;for(let i=1;i<samples.length;i++)if(Math.abs(samples[i].station-car.station)<Math.abs(samples[at].station-car.station))at=i;
+      const p=samples[at],q=samples[at+1]??samples[at-1],m=p.maneuver,n=q?.maneuver;
+      const dx=n?n.toX-m.toX:0,dy=n?n.toY-m.toY:0,span=Math.hypot(dx,dy),sign=at+1<samples.length?1:-1;
+      if(span>1e-6&&p.branches?.length){
+        const ux=dx/span*sign,uy=dy/span*sign,along=(car.station-p.station)*(car.direction??1),x=m.toX+ux*along,y=m.toY+uy*along;
+        for(const other of cars){
+          if(other.id===car.id||other.road===car.road||!p.branches.some(key=>other.branches?.includes(key))||(other.level??1)!==(car.level??1))continue;
+          const r=(other.angle??0)*Math.PI/180;if(Math.cos(r)*ux+Math.sin(r)*uy<.5)continue;
+          const ox=other.x+Math.cos(r)*other.speed*arrival-x,oy=other.y+Math.sin(r)*other.speed*arrival-y;
+          if(Math.abs(ox*uy-oy*ux)>(collisions.width(car,ppf)+collisions.width(other,ppf))/2)continue;
+          const delta=ox*ux+oy*uy;
+          if(delta>=0&&(!found.front||delta<found.front.delta))found.front={car:other,delta};
+          if(delta<0&&(!found.rear||-delta<found.rear.delta))found.rear={car:other,delta:-delta};
+        }
+      }
+    }
+    const frontGap=gap(car,found.front,ppf),rearGap=gap(car,found.rear,ppf);
     const limit=-parameter(car.driver,'safeBraking')*ppf/METERS_PER_FOOT;
     const own=acceleration(car.speed,desired,frontGap,found.front?.car.speed??desired,car.driver.headway,ppf,car.driver);
     const follower=found.rear?acceleration(found.rear.car.speed,found.rear.car.desiredSpeed??desired,rearGap,car.speed,found.rear.car.driver?.headway??1.6,ppf,found.rear.car.driver):0;
@@ -288,7 +324,7 @@
     plan={connectors:[],runs:[]};
     for(let i=1;i<path.points.length;i++){
       const a=path.points[i-1],b=path.points[i];
-      if(a.intersection!=null&&a.intersection===b.intersection)plan.connectors.push(i);
+      if(a.intersection!=null&&a.intersection===b.intersection||a.branches?.length)plan.connectors.push(i);
       if(b.road==null||a.road!==b.road)continue;
       const start=a.station,span=b.station-start;
       if(!Number.isFinite(start)||!Number.isFinite(span)||Math.abs(span)<1e-9)continue;
@@ -328,23 +364,30 @@
       {
         // Shared connector geometry identifies the same stream through a ring
         // or turn. Cars on a different crossing/bridge cannot become leaders.
-        const index=trafficIndexes.get(cars),nearby=connectorCars(index,a,b,ppf,cars);
+        const index=trafficIndexes.get(cars),nearby=a.branches?.length?cars:connectorCars(index,a,b,ppf,cars);
         const dx=b.x-a.x,dy=b.y-a.y,squared=dx*dx+dy*dy;
         if(squared>1e-12)for(let j=0;j<nearby.length;j++) {const other=nearby[j];
-          if(other.id===car.id||other.intersection!==a.intersection)continue;
+          const sharedBranch=Boolean(a.branches?.some(key=>other.branches?.includes(key)))||
+            Boolean(a.junction?.roadSplit&&other.path?.movements?.some(m=>m.intersection===a.intersection&&m.junction?.input===a.junction.input));
+          if(other.id===car.id||other.intersection!==a.intersection&&!sharedBranch||(other.level??1)!==(car.level??1))continue;
           // A feeder waiting outside an explicit road merge is governed by
           // conflict admission, not a projected leader in the through lane.
           // Once it enters, the actual body joins normal following.
-          if(a.junction?.roadMerge&&other.road!==car.road&&!other.entryCommitted&&
+          if(!sharedBranch&&a.junction?.roadMerge&&other.road!==car.road&&!other.entryCommitted&&
             other.path?.movements?.some(m=>m.intersection===a.intersection&&m.junction?.input!==a.junction.input&&m.end>=other.pathDistance))continue;
           const f=((other.x-a.x)*dx+(other.y-a.y)*dy)/squared;
           if(f<0||f>1)continue;
           // Numerical corridor matching, not calibrated perception parameters:
           // quarter-lane lateral tolerance and matching forward tangents.
-          const tolerance=Math.min(other.laneWidth??12*ppf,b.laneWidth??12*ppf)/4;
+          const radians=(other.angle??0)*Math.PI/180,segmentAngle=Math.atan2(dy,dx),turn=radians-segmentAngle;
+          // Branches start in one lane but can turn apart sharply. Observe
+          // the actual body's projected width until it leaves this corridor;
+          // the ordinary near-parallel test would hide its turning rear.
+          const tolerance=sharedBranch?collisions.width(car,ppf)/2+
+            collisions.width(other,ppf)/2*(Math.abs(Math.cos(turn))+381/214*Math.abs(Math.sin(turn))):
+            Math.min(other.laneWidth??12*ppf,b.laneWidth??12*ppf)/4;
           if(Math.hypot(other.x-a.x-dx*f,other.y-a.y-dy*f)>tolerance)continue;
-          const radians=(other.angle??0)*Math.PI/180;
-          if((Math.cos(radians)*dx+Math.sin(radians)*dy)/Math.sqrt(squared)<.9)continue;
+          if(Math.cos(turn)<(sharedBranch?0:.9))continue;
           const ahead=path.lengths[i-1]+(path.lengths[i]-path.lengths[i-1])*f-car.pathDistance;
           if(ahead<0||ahead>look)continue;
           // Follow a body occupying this corridor now, even when its route
@@ -352,7 +395,7 @@
           // paths hid slow turning cars until the hard collision safeguard.
           // Lateral/tangent and symmetric ordering checks still separate lanes.
           const halfLength=(length(car,ppf)+length(other,ppf))/2;
-          if(Math.hypot(other.x-car.x,other.y-car.y)<halfLength) {
+          if(sharedBranch||Math.hypot(other.x-car.x,other.y-car.y)<halfLength) {
             // Overlapping merge projections can each put the other car just
             // ahead on its own curve. Use one symmetric forward ordering to
             // prevent mutual-leader deadlock; exact ties keep the older ID.

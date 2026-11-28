@@ -114,3 +114,38 @@ test('fitted circular join settings round-trip without changing the version-1 ro
   const q=structuredClone(p);edit(q.sheets[0].data.roads[0]);assert.throws(()=>validate(q));
  }
 });
+
+test('custom lateral markings preserve embedded artwork and reject invalid images and dimensions', () => {
+ const p=sample(),d=p.sheets[0].data;
+ d.markings=[{id:'image',type:'customImage',imageWidth:6,imageLength:12,imageOffset:1,customImage:{src:'data:image/png;base64,AAAA',width:80,height:120,name:'Art.png'}}];
+ const before=JSON.stringify(p);assert.equal(validate(p),p);assert.equal(JSON.stringify(p),before);
+ for(const change of [q=>q.markings[0].imageWidth=0,q=>q.markings[0].customImage.src='https://example.com/art.png']) {
+  const q=structuredClone(p);change(q.sheets[0].data);assert.throws(()=>validate(q));
+ }
+});
+
+test('loading recovers usable items and reports errors without changing the source JSON',()=>{
+ const {prepareImport}=require('../js/project-json.js');
+ const p=sample();p.minReaderVersion=2;p.version=2;p.selectedSheet=999;
+ p.sheets[0].data.roads.push({...structuredClone(p.sheets[0].data.roads[0]),id:2,ends:[{joint:999,sign:1},{joint:2,sign:1}]});
+ p.sheets[0].data.markings=null;p.sheets[0].data.lines=[{id:'bad',style:'custom',custom:{}}];
+ p.sheets[0].data.view={x:0,y:0,scale:0};p.sheets[0].data.inchesPerPixel=-1;
+ const before=JSON.stringify(p),{project,warnings}=prepareImport(p);
+ assert.ok(warnings.length);assert.match(warnings.join(' '),/Unsupported project version/);
+ assert.equal(project.sheets[0].data.roads.length,1);assert.equal(project.sheets[0].data.lines.length,0);
+ assert.deepEqual(project.sheets[0].data.markings,[]);assert.equal(project.selectedSheet,1);
+ assert.equal(project.sheets[0].data.view,undefined);assert.equal(project.sheets[0].data.inchesPerPixel,undefined);
+ assert.equal(JSON.stringify(p),before,'original data remains available for diagnosis');
+});
+test('valid loading stays lossless and does not warn',()=>{
+ const {prepareImport}=require('../js/project-json.js'),p=sample();
+ const result=prepareImport(p);assert.equal(result.project,p);assert.deepEqual(result.warnings,[]);
+});
+
+test('longitudinal image artwork and loop points round-trip and reject invalid values',()=>{
+ const p=sample();p.sheets[0].data.lines=[{id:'image-line',style:'custom',custom:{image:{src:'data:image/png;base64,AAAA',width:10,height:100,name:'Line.png'},imageWidth:6,imageLength:10,loop:5}}];
+ const saved=JSON.stringify(p);assert.equal(validate(p),p);assert.equal(JSON.stringify(p),saved);
+ for(const change of [c=>c.loop=0,c=>c.loop=Infinity,c=>c.imageWidth=-1,c=>c.imageLength=0,c=>c.image.src='https://example.com/image.png']) {
+  const q=structuredClone(p);change(q.sheets[0].data.lines[0].custom);assert.throws(()=>validate(q));
+ }
+});

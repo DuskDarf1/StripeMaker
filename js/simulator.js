@@ -7,7 +7,7 @@
     const get = id => document.getElementById(id);
     const panel = get('simulatorEditor'), button = get('createVehicleSpawnPoint');
     const signalButton = get('addTrafficSignal');
-    const controlButtons={stop:get('addStopControl'),yield:get('addYieldControl')};
+    const controlButtons={stop:get('addStopControl'),yield:get('addYieldControl'),signal:get('addSignalControl')};
     const removeSpawn = get('removeVehicleSpawnPoint'), removeRoute = get('removeVehicleExitRoute');
     const status = get('simulatorStatus'), workspace = get('workspace');
     const densityOverlay=document.createElement('div');densityOverlay.className='markingOverlay simulatorDensity';densityOverlay.hidden=true;sheets.addOverlay(densityOverlay);
@@ -35,8 +35,12 @@
     const hasSpawn = ref => Boolean(spawnOf(ref));
     const spawnRate = spawn => volumes.rate(spawn);
     const routeShares = spawn => volumes.mode(spawn)==='percent'?vehicles.distribution(spawn?.routes??[]):volumes.shares(spawn);
-    const controlKind=marking=>marking?.type==='stopLine'?'stop':marking?.type==='yieldLine'?'yield':null;
-    const hasControl=marking=>controlKind(marking)&&marking.trafficControl?.type===controlKind(marking);
+    // Stop lines take a STOP or signal control; yield lines take YIELD.
+    const controlTypes=marking=>marking?.type==='stopLine'?['stop','signal']:marking?.type==='yieldLine'?['yield']:[];
+    const hasControl=marking=>controlTypes(marking).includes(marking?.trafficControl?.type);
+    const controlKind=marking=>hasControl(marking)?marking.trafficControl.type:controlTypes(marking)[0]??null;
+    const controlName=kind=>kind==='signal'?'Signal':kind.toUpperCase();
+    const signalControllers=()=>(sheets.selected?.intersections??[]).filter(item=>item.trafficSignal?.version);
     const currentControl=()=>sheets.selected?.markings?.find(m=>m.id===selectedControl&&hasControl(m));
     function controlGeometry(marking){
       const rings=app.markings?.outlines(marking.id)??[],points=rings.flat();if(!points.length)return null;
@@ -60,11 +64,13 @@
         }return {item,distance};
       }).filter(({item,distance})=>distance<=limit||item.id===marking.trafficControl?.intersection).sort((a,b)=>a.distance-b.distance);
     }
-    let controlFieldsKey='';
+    let controlFieldsKey='',signalFieldsKey='';
     function updateControlFields(){
       const marking=currentControl(),fields=get('simulatorControlFields');fields.hidden=!marking;
       if(!marking){controlFieldsKey='';return;}
-      get('simulatorControlTitle').textContent=`${controlKind(marking).toUpperCase()} control`;
+      get('simulatorControlTitle').textContent=`${controlName(controlKind(marking))} control`;
+      if(controlKind(marking)==='signal'){updateSignalControlFields(marking);return;}
+      get('simulatorSignalControlFields').hidden=true;signalFieldsKey='';
       const choices=controlIntersections(marking),select=get('simulatorControlIntersection'),unlinked=marking.trafficControl.unlinked===true,linked=marking.trafficControl.intersection??'';
       const resolved=app.markings.simulatorControls(sheets.selected).find(c=>c.marking===marking.id&&c.intersection!=null);
       const automatic=!unlinked&&!linked?resolved:null;
@@ -80,19 +86,66 @@
         linked?'This control participates in the selected intersection’s right-of-way rules.':
         choices.length?'Not linked: vehicles obey this line, but it does not set intersection priority. Choose a nearby intersection to include it in turn-taking.':'No nearby intersections. Vehicles obey this line as a standalone control.';
     }
+    // A signal control runs its own cycle, or follows chosen phases of a
+    // nearby intersection's signal controller.
+    function updateSignalControlFields(marking){
+      const control=marking.trafficControl,container=get('simulatorSignalControlFields'),select=get('simulatorControlIntersection');
+      container.hidden=false;select.closest('.fieldRow').hidden=false;
+      const choices=controlIntersections(marking).filter(({item})=>item.trafficSignal?.version);
+      const item=choices.find(({item})=>item.id===control.intersection)?.item;
+      const key=JSON.stringify([marking.id,control,choices.map(({item})=>[item.id,item.name,item.trafficSignal.phases.map(p=>p.enabled)])]);
+      if(key!==signalFieldsKey){
+        signalFieldsKey=key;controlFieldsKey='';
+        select.replaceChildren(new Option('Not linked (own timing)',''),...choices.map(({item})=>new Option(item.name||'Intersection',item.id)));
+        select.value=item?String(item.id):'';
+        const rows=[];
+        if(item) {
+          const heading=document.createElement('p');heading.className='fieldHint';heading.textContent='Green with phases';rows.push(heading);
+          for(const phase of item.trafficSignal.phases.filter(p=>p.enabled)){
+            const row=document.createElement('div'),label=document.createElement('label'),box=document.createElement('input');
+            row.className='fieldRow';box.type='checkbox';box.id=`simulatorSignalPhase${phase.id}`;box.checked=(control.phases??[]).includes(phase.id);
+            label.htmlFor=box.id;label.textContent=`Phase ${phase.id}`;
+            box.addEventListener('change',()=>{
+              if(running)return;const set=new Set(control.phases??[]);box.checked?set.add(phase.id):set.delete(phase.id);
+              control.phases=[...set].sort((a,b)=>a-b);changed('Signal control phases updated.');
+            });
+            row.append(label,box);rows.push(row);
+          }
+        } else {
+          const timing=app.simulatorSignals.roadSignalTiming(control.timing),limits=app.simulatorSignals.ROAD_SIGNAL_LIMITS;
+          for(const [k,label] of [['green','Green (s)'],['yellow','Yellow (s)'],['red','Red (s)']]){
+            const row=document.createElement('div'),name=document.createElement('label'),input=document.createElement('input');
+            row.className='fieldRow';Object.assign(input,{type:'number',id:`simulatorSignal${k}`,min:limits[k][0],max:limits[k][1],step:.1,value:timing[k]});
+            name.htmlFor=input.id;name.textContent=label;
+            input.addEventListener('change',()=>{
+              if(running)return;if(!input.checkValidity()){input.reportValidity();return;}
+              control.timing={...app.simulatorSignals.roadSignalTiming(control.timing),[k]:Number(input.value)};changed('Signal control timing updated.');
+            });
+            row.append(name,input);rows.push(row);
+          }
+        }
+        container.replaceChildren(...rows);
+      }
+      for(const input of container.querySelectorAll('input'))input.disabled=running;
+      select.disabled=running;get('removeSimulatorControl').disabled=running;
+      get('simulatorControlHint').textContent=item?((control.phases??[]).length?`Shows green and yellow with the chosen phases of ${item.name||'the intersection'}; red otherwise. Waiting vehicles call those phases.`:`Choose the phases of ${item.name||'the intersection'} that give this line green. It stays red until one is chosen.`):
+        choices.length?'Runs its own green, yellow and red cycle. Choose a nearby signalized intersection to run with its phasing.':'Runs its own green, yellow and red cycle. No nearby signalized intersections.';
+    }
     function drawControls(root){
       const controls=app.markings.simulatorControls(sheets.selected);
       for(const marking of sheets.selected.markings??[]){
-        const kind=controlKind(marking),placed=hasControl(marking);if(!placed&&placingControl!==kind||!kind)continue;
+        const placed=hasControl(marking);if(!placed&&!controlTypes(marking).includes(placingControl))continue;
+        const kind=placed?marking.trafficControl.type:placingControl;
         const geometry=controlGeometry(marking);if(!geometry)continue;
         if(selectedControl===marking.id)for(const ring of geometry.rings)svg('path',{d:`M${ring.map(p=>{const s=sheets.toScreen(p);return `${s.x},${s.y}`;}).join('L')}Z`,class:'markingSelected'},root);
         const at=sheets.toScreen(geometry.edge),marker=document.createElement('button');marker.type='button';marker.className='simulatorControl'+(placed?'':' simulatorControlTarget');marker.dataset.marking=marking.id;
         marker.style.left=`${at.x+12}px`;marker.style.top=`${at.y}px`;marker.disabled=running;
         const association=controls.find(c=>c.marking===marking.id&&c.intersection!=null);
-        marker.setAttribute('aria-label',`${placed?'Select':'Add'} ${kind.toUpperCase()} control${association?' '+(association.inferred?'automatically connected':'linked')+' to '+(sheets.selected.intersections.find(i=>i.id===association.intersection)?.name||'intersection'):''}`);
+        marker.setAttribute('aria-label',`${placed?'Select':'Add'} ${controlName(kind)} control${association?' '+(association.inferred?'automatically connected':'linked')+' to '+(sheets.selected.intersections.find(i=>i.id===association.intersection)?.name||'intersection'):''}`);
         marker.setAttribute('aria-pressed',String(marking.id===selectedControl));
         const icon=svg('svg',{viewBox:'0 0 20 20','aria-hidden':'true'},marker);
         if(kind==='stop')svg('polygon',{points:'6,1 14,1 19,6 19,14 14,19 6,19 1,14 1,6',fill:'#d00000',stroke:'#fff','stroke-width':1},icon);
+        else if(kind==='signal'){svg('rect',{x:5,y:.5,width:10,height:19,rx:2,fill:'#202020',stroke:'#fff','stroke-width':1},icon);[['#d00000',4],['#ffc72c',10],['#00b050',16]].forEach(([fill,cy])=>svg('circle',{cx:10,cy,r:2.4,fill},icon));}
         else {svg('polygon',{points:'1,2 19,2 10,19',fill:'#d00000',stroke:'#fff','stroke-width':.7},icon);svg('polygon',{points:'5,4.5 15,4.5 10,14',fill:'#fff'},icon);}
         overlay.append(marker);
       }
@@ -100,11 +153,15 @@
     function chooseControl(marking){
       if(running||!hasControl(marking))return;
       cancelDrag();selected=null;selectedRoute=null;linking=false;preview=null;placing=false;placingSignal=false;placingControl=null;selectedControl=marking.id;
-      refreshOverlay(false);status.textContent=`${controlKind(marking).toUpperCase()} control selected. ${get('simulatorControlHint').textContent}`;
+      refreshOverlay(false);status.textContent=`${controlName(controlKind(marking))} control selected. ${get('simulatorControlHint').textContent}`;
     }
     function placeControl(marking){
-      if(running||!placingControl||controlKind(marking)!==placingControl)return;
-      if(!hasControl(marking)){marking.trafficControl={type:placingControl};selectedControl=marking.id;placingControl=null;changed('Traffic control placed.');}
+      if(running||!placingControl||!controlTypes(marking).includes(placingControl))return;
+      if(!hasControl(marking)){
+        // A new signal control near exactly one signalized intersection
+        // starts linked to it; the user picks its phases.
+        const nearby=placingControl==='signal'?controlIntersections(marking).filter(({item})=>item.trafficSignal?.version):[];
+        marking.trafficControl={type:placingControl,...(nearby.length===1?{intersection:nearby[0].item.id,phases:[]}:{})};selectedControl=marking.id;placingControl=null;changed('Traffic control placed.');}
       chooseControl(marking);(get('simulatorControlIntersection-button')??get('simulatorControlIntersection')).focus({preventScroll:true});
     }
     function groups(refs) {
@@ -127,16 +184,23 @@
       })));
     }
     const sameRoute = (route, ref) => sameExit(route.exit, ref) && route.lane === ref?.fromLane;
+    // A route whose exit road was later drawn on from its end keeps that
+    // destination (simulatorRouting continuedExit). Saved data is unchanged.
+    const routeExit = (exit, graph = currentNetwork()) => {
+      const continued = graph.continuedExit?.(exit);
+      return continued ? { road: continued.road, e: continued.e } : exit;
+    };
     function routePaths(ref, route, graph = currentNetwork()) {
       // A graph is immutable until the next edit. Share the lane searches and
       // resolved paths between route drawing, playback setup and pointer previews.
       const cache = graph.simulatorPaths ??= new Map();
       const key = JSON.stringify([ref.road, ref.e ?? 0, route.lane, route.exit]);
       if (cache.has(key)) return cache.get(key);
+      const exit = routeExit(route.exit, graph);
       const paths = lanesFor(ref, graph).filter(lane => route.lane == null || route.lane === lane.lane).flatMap(source => {
-        const candidates = [...graph.search(source).values()].filter(path => path.exit.road === route.exit.road
-          && (route.exit.lane == null || path.exit.lane === route.exit.lane)
-          && path.exit.e === (route.exit.e ?? 1));
+        const candidates = [...graph.search(source).values()].filter(path => path.exit.road === exit.road
+          && (exit.lane == null || path.exit.lane === exit.lane)
+          && path.exit.e === (exit.e ?? 1));
         // Road-wide destinations do not make drivers change lanes needlessly.
         // Only prepare for a turn/drop when staying in lane cannot reach it.
         const fewest = Math.min(...candidates.map(path => path.laneChanges?.length ?? 0));
@@ -238,11 +302,18 @@
               road:m.road,lane:i<24?m.from:m.to,direction,station,...(limit!=null?{maneuverLimit:limit}:{}),
               maneuver:{road:m.road,from:m.from,to:m.to,progress:t+(1-t)*s,acrossBike:Boolean(m.acrossBike),fromX:A.x,fromY:A.y,toX:B.x,toY:B.y,fromWidth:A.laneWidth,toWidth:B.laneWidth}});
           }
-          const last=car.path.lengths.findIndex(d=>d>man.end+1e-6);if(last<0)return null;
-          const resume=car.path.points[last-1]?.station;if(!Number.isFinite(resume))return null;
+          // Coincident road endpoints share a path distance, but each road's
+          // station starts at zero. Resume at this maneuver's own final point;
+          // taking the last equal-distance point can select the NEXT road and
+          // send the bridge backwards down the current road (Dordrecht case).
+          const last=car.path.points.findIndex((p,i)=>car.path.lengths[i]>=man.end-1e-6&&p.road===m.road&&
+            p.maneuver?.from===m.from&&p.maneuver?.to===m.to&&p.maneuver.progress>=1-1e-6);
+          if(last<0)return null;
+          const resume=car.path.points[last].station;
+          if(!Number.isFinite(resume)||(resume-endStation)*direction<0)return null;
           const bridge=C.slice(to,endStation,resume).slice(1,-1).map(p=>({...p,direction,...(limit!=null?{maneuverLimit:limit}:{})}));
-          const {maneuver,...joined}=car.path.points[last-1];
-          return [...zoned([...curve,...bridge]),joined,...car.path.points.slice(last)];
+          const {maneuver,...joined}=car.path.points[last];
+          return [...zoned([...curve,...bridge]),joined,...car.path.points.slice(last+1)];
         },
         passing:car=>graph.pairs.filter(pair=>pair.road===car.road&&!pair.crossings?.length&&[pair.from,pair.to].includes(car.lane))
           .map(pair=>pair.from===car.lane?pair.to:pair.from),
@@ -340,18 +411,35 @@
     function sourcesFor(graph) {
       const sources = [];
       for (const ref of entranceGroups(graph)) if (hasSpawn(ref)) {
-        const spawn = spawnOf(ref), routes = [];
-        for (const lane of laneShares(ref, graph)) {
-          if (!lane.percent) continue;
-          const available = routeShares(spawn).map(route => ({ route,
-            paths: routePaths(ref, route, graph).filter(path => path.source.lane === lane.lane) })).filter(item => item.paths.length);
-          const total = available.reduce((sum, item) => sum + (item.route.percent ?? 1), 0);
-          if (!total) continue;
-          for (const { route, paths } of available) for (const path of paths) routes.push({
+        const spawn = spawnOf(ref), routes = [], lanes = laneShares(ref, graph), shares = routeShares(spawn);
+        // Lane and route shares both hold; arrivals pair with the routes
+        // their lane reaches with the fewest changes (vehicles.laneAssignment).
+        // Cost grows with the square of a driver's changes: two crossings on
+        // one approach are far harder than one each for two drivers (a
+        // numerical assignment policy, not measured lane-choice data).
+        // Where no arrival would need an approach change, keep each lane's
+        // own split among the routes it reaches.
+        const options = lanes.map(lane => shares.map(route => routePaths(ref, route, graph).filter(path => path.source.lane === lane.lane)));
+        // Only changes before the first junction count: that is the weaving
+        // drivers avoid by choosing a lane upstream of the sheet edge.
+        // Roundabout entries keep the established split (their lane use
+        // follows the roundabout's lane destinations).
+        const approach = path => { let walked = 0, i = 1; const points = path.points;
+          for (; i < points.length && points[i].intersection == null; i++) walked += Math.hypot(points[i].x - points[i-1].x, points[i].y - points[i-1].y);
+          if (points[i]?.roundabout || points[i]?.roundaboutPhase) return 0;
+          return (path.laneChanges ?? []).filter(change => change.startDistance < walked).length; };
+        const cost = options.map(row => row.map(paths => paths.length ? Math.min(...paths.map(approach)) ** 2 : Infinity));
+        const own = lanes.map((lane, i) => { const total = shares.reduce((sum, route, j) => sum + (options[i][j].length ? route.percent ?? 1 : 0), 0);
+          return shares.map((route, j) => total && options[i][j].length ? lane.percent * (route.percent ?? 1) / total : 0); });
+        const joint = own.some((row, i) => row.some((w, j) => w > 0 && cost[i][j] > 0))
+          ? vehicles.laneAssignment(lanes.map(lane => lane.percent), shares.map(route => route.percent ?? 1), cost) : own;
+        lanes.forEach((lane, i) => shares.forEach((route, j) => {
+          const paths = options[i][j];
+          if (joint[i][j] > 0) for (const path of paths) routes.push({
             key: `lane:${lane.lane}:${path.exit.road}:${path.exit.lane}:${path.exit.e}`,
-            points: app.speedZones.decoratePlayback(graph.decorateMerges(path.points)), ...playbackPlan(graph,path,route.exit.lane==null), weight: lane.percent * (route.percent ?? 1) / total / paths.length,
+            points: app.speedZones.decoratePlayback(graph.decorateMerges(path.points)), ...playbackPlan(graph,path,route.exit.lane==null), weight: joint[i][j] / paths.length,
           });
-        }
+        }));
         if (routes.length) sources.push({ key: `${ref.road}:${ref.e}`, rate: spawnRate(spawn), routes });
       }
       return sources;
@@ -643,7 +731,7 @@
       if (!running && !placingControl && !app.signalEditor?.editing()) for (const ref of entranceGroups(graph)) if (hasSpawn(ref) && (!selected || ref.road===selected.road && ref.e===selected.e)) {
         const exits = groups(graph.exits), saved = routeShares(spawnOf(ref));
         for (const route of saved) {
-          const exit = exits.find(exit => exit.road === route.exit.road && exit.e === (route.exit.e ?? 1));
+          const target = routeExit(route.exit, graph), exit = exits.find(exit => exit.road === target.road && exit.e === (target.e ?? 1));
           // One road-following diagram per destination, without lane weaving.
           const path = routePaths(ref, route, graph)[0];
           if (exit && path) arrow(root, graph.displayPath(path),
@@ -838,10 +926,19 @@
       if(running||!sheets.selected?.inchesPerPixel)return;
       if(placingControl===kind){stop();status.textContent='Traffic control placement canceled.';return;}
       cancelDrag();placing=false;placingSignal=false;placingControl=kind;selectedControl=null;selected=null;selectedRoute=null;hover=null;linking=false;
-      status.textContent=`Click a ${kind==='stop'?'stop':'yield'} line marking to add ${kind.toUpperCase()} control. Escape cancels.`;refreshOverlay(false);
+      status.textContent=`Click a ${kind==='yield'?'yield':'stop'} line marking to add ${kind==='signal'?'a signal':kind.toUpperCase()} control. Escape cancels.`;refreshOverlay(false);
     });
     get('simulatorControlIntersection').addEventListener('change',event=>{
-      const marking=currentControl(),value=event.target.value;if(running||!marking||value===(marking.trafficControl.unlinked===true?'none':String(marking.trafficControl.intersection??'')))return;
+      const marking=currentControl(),value=event.target.value;
+      if(marking?.trafficControl.type==='signal'){
+        if(running||value===String(marking.trafficControl.intersection??''))return;
+        const choice=value&&controlIntersections(marking).find(({item})=>String(item.id)===value&&item.trafficSignal?.version);
+        if(value&&!choice)return;
+        delete marking.trafficControl.intersection;delete marking.trafficControl.phases;
+        if(choice)Object.assign(marking.trafficControl,{intersection:choice.item.id,phases:[]});
+        changed(choice?'Signal control linked. Choose the phases that give it green.':'Signal control runs its own timing.');return;
+      }
+      if(running||!marking||value===(marking.trafficControl.unlinked===true?'none':String(marking.trafficControl.intersection??'')))return;
       const choice=value&&value!=='none'&&controlIntersections(marking).find(({item})=>String(item.id)===value);
       if(value&&value!=='none'&&!choice)return;
       delete marking.trafficControl.intersection;delete marking.trafficControl.unlinked;
@@ -881,7 +978,7 @@
         const id=app.markings.hitAt(sheets.toImage(event.clientX,event.clientY)),marking=sheets.selected.markings.find(m=>m.id===id);
         if(!marking)return;
         event.preventDefault();event.stopImmediatePropagation();
-        if(controlKind(marking)!==placingControl){status.textContent=`Choose a ${placingControl==='stop'?'stop':'yield'} line marking.`;return;}
+        if(!controlTypes(marking).includes(placingControl)){status.textContent=`Choose a ${placingControl==='yield'?'yield':'stop'} line marking.`;return;}
         placeControl(marking);return;
       }
       if(placingSignal){

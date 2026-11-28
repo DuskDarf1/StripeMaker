@@ -501,6 +501,234 @@
     }
     return result;
   }
+  // Rounded median noses. A sharp corner pulled back `setback` along its
+  // bisector gets a nose tangent to both legs (a circle on straight legs:
+  // radius r = L·sinθ/(1 − sinθ) for half-angle θ). The surface takes the
+  // rounded outline; the area ahead of the nose, between the original legs,
+  // is a painted gore. Units are the caller's (feet or sheet pixels).
+  // `stops` are the median's corners; a nose uses at most 45% of each leg.
+  const NOSE_MAX_ANGLE = 175 * Math.PI / 180;
+  function noseCorner(points, i) {
+    const n = points.length, p = points[i];
+    const a = unit(sub(points[(i + n - 1) % n], p)), b = unit(sub(points[(i + 1) % n], p));
+    const angle = Math.acos(clamp(dot(a, b), -1, 1));
+    return angle > 1e-3 && angle < NOSE_MAX_ANGLE ? { angle, axis: unit(add(a, b)) } : null;
+  }
+  function roundCorners(points, tips, stops = points, tolerance = 1e-4) {
+    let out = points.map(p => ({ x: p.x, y: p.y }));
+    const gores = [];
+    const near = (p, q) => Math.abs(p.x - q.x) <= tolerance && Math.abs(p.y - q.y) <= tolerance;
+    // Distance s along a path, with the segment it falls in and its direction.
+    const along = (path, s) => {
+      for (let k = 0; k + 1 < path.length; k++) {
+        const v = sub(path[k + 1], path[k]), l = length(v);
+        if (s <= l || k + 2 === path.length) return { p: add(path[k], mul(v, clamp(s / (l || 1), 0, 1))), dir: unit(v), seg: k };
+        s -= l;
+      }
+      return { p: path[0], dir: { x: 0, y: 0 }, seg: 0 };
+    };
+    const legLength = path => {
+      let total = 0;
+      for (let k = 1; k < path.length; k++) {
+        total += length(sub(path[k], path[k - 1]));
+        if (stops.some(q => near(q, path[k]))) return total;
+      }
+      return total / 2;
+    };
+    for (const tip of tips) {
+      const setback = Number(tip.setback);
+      if (!(setback > 0)) continue;
+      const i = out.findIndex(p => near(p, tip)), n = out.length;
+      if (i < 0 || n < 3) continue;
+      const corner = noseCorner(out, i);
+      if (!corner) continue;
+      const ring = [...out.slice(i), ...out.slice(0, i)];
+      const forward = [...ring, ring[0]], backward = [ring[0], ...ring.slice(1).reverse(), ring[0]];
+      const half = corner.angle / 2, sin = Math.sin(half), cos = Math.cos(half);
+      const t = Math.min(setback * cos / (1 - sin), 0.45 * legLength(forward), 0.45 * legLength(backward));
+      if (!(t > tolerance)) continue;
+      const p2 = along(forward, t), p1 = along(backward, t);
+      if (p2.seg + 1 > n - p1.seg - 1) continue;
+      // Cubic from P1 to P2, tangent to each leg; a circular arc on straight legs.
+      const d1 = mul(p1.dir, -1), d2 = p2.dir, chord = length(sub(p2.p, p1.p));
+      const turn = Math.acos(clamp(dot(d1, d2), -1, 1));
+      const handle = turn < 1e-3 ? chord / 3 : chord / (2 * Math.sin(turn / 2)) * 4 / 3 * Math.tan(turn / 4);
+      const controls = [p1.p, add(p1.p, mul(d1, handle)), sub(p2.p, mul(d2, handle)), p2.p];
+      const arc = [];
+      for (let j = 1; j < 24; j++) arc.push(sample(controls, j / 24));
+      out = [p1.p, ...arc, p2.p, ...ring.slice(p2.seg + 1, n - p1.seg)];
+      gores.push({
+        tip: { x: tip.x, y: tip.y }, key: tip.key, axis: corner.axis, angle: corner.angle,
+        setback: t * (1 - sin) / cos, radius: t * sin / cos,
+        polygon: [ring[0], ...ring.slice(1, p2.seg + 1), p2.p, ...arc.slice().reverse(), p1.p,
+          ...ring.slice(n - p1.seg)],
+        // The original outline bordering the gore: P1, the tip, P2.
+        edge: [p1.p, ...ring.slice(n - p1.seg), ring[0], ...ring.slice(1, p2.seg + 1), p2.p],
+      });
+    }
+    return { outline: out, gores };
+  }
+  // Painted gore markings ahead of a rounded nose (711-001 sheet 8): white
+  // chevrons point at the tip; yellow diagonals cross it at 45°. Each stroke
+  // is long enough to be clipped to the gore polygon by the caller.
+  // Chevrons sit on the gore's middle, spaced back from the farthest one
+  // whose arms still land on the gore's sides (its edge, not the nose), so
+  // every chevron reaches both edge lines.
+  function noseStripes(gore, paint, spacing, whitePattern = "chevron") {
+    if (paint !== "white" && paint !== "yellow") return [];
+    const w = gore.axis, n = { x: -w.y, y: w.x };
+    let reach = 0, depth = 0;
+    for (const p of gore.polygon) {
+      const v = sub(p, gore.tip);
+      depth = Math.max(depth, dot(v, w));
+      reach = Math.max(reach, Math.abs(dot(v, n)));
+    }
+    reach += depth;
+    if (!(depth > 0) || !(spacing > 0)) return [];
+    if (paint === "white" && whitePattern !== "diagonal") {
+      const chevrons = noseChevrons(gore, spacing, depth, reach);
+      if (chevrons) return chevrons;
+    }
+    const count = Math.max(1, Math.floor(depth / spacing)), first = (depth - (count - 1) * spacing) / 2;
+    const result = [];
+    for (let k = 0; k < count; k++) {
+      const v = add(gore.tip, mul(w, first + k * spacing));
+      if (paint === "white" && whitePattern !== "diagonal") result.push([add(v, mul(add(w, n), reach)), v, add(v, mul(sub(w, n), reach))]);
+      else result.push([sub(v, mul(add(w, n), reach)), add(v, mul(add(w, n), reach))]);
+    }
+    return result;
+  }
+  // Median padding: the surface is set back `padding` inside the outline and
+  // the band between is flush pavement. A mitered inset, orientation-free.
+  // `distance` is a number or, per edge, a function (a, b) of its two ends
+  // (0 keeps that edge in place). Where the outline is narrower than twice
+  // the distance the inset folds over itself; `trim` drops those vertices
+  // (closer to an edge than its distance), so the surface ends there, and
+  // returns [] when nothing is left.
+  function insetRing(points, distance, trim = true) {
+    const n = points.length, area = points.reduce((sum, p, i) => { const q = points[(i + 1) % n]; return sum + p.x * q.y - q.x * p.y; }, 0);
+    const inward = v => area > 0 ? { x: -v.y, y: v.x } : { x: v.y, y: -v.x };
+    const d = points.map((p, i) => typeof distance === 'function' ? distance(p, points[(i + 1) % n]) : distance);
+    const inset = points.map((p, i) => {
+      const prev = points[(i - 1 + n) % n], next = points[(i + 1) % n], d1 = d[(i - 1 + n) % n], d2 = d[i];
+      const n1 = inward(unit(sub(p, prev))), n2 = inward(unit(sub(next, p))), det = cross(n1, n2);
+      // The point d1 from the edge before and d2 from the edge after.
+      if (Math.abs(det) < 0.05) return add(p, mul(unit(add(n1, n2)), (d1 + d2) / 2));
+      const x = { x: (d1 * n2.y - d2 * n1.y) / det, y: (n1.x * d2 - n2.x * d1) / det };
+      const limit = 4 * Math.max(d1, d2);
+      return add(p, length(x) > limit ? mul(unit(x), limit) : x);
+    });
+    if (!trim) return inset;
+    const kept = inset.filter(q => points.every((p, j) => !(d[j] > 0) || distanceToPolyline([p, points[(j + 1) % n]], q) >= d[j] * 0.98));
+    return kept.length >= 3 ? kept : [];
+  }
+  // Optional padding markings, one run of the outline per side: `runs` are
+  // { from, to, color, flow } with outline indices (to may wrap past from),
+  // the color of the line beside that side, and flow +1/-1 when traffic
+  // beside it runs with/against the outline's order (0 unknown). White sides
+  // get chevrons pointing back at approaching traffic, yellow sides (and
+  // white ones of unknown direction) 45° diagonals, as gore and separation
+  // markings do (711-001 sheet 8). Each run comes with its strip polygon to
+  // clip to; the caller also clips everything to the band itself.
+  function paddingStripes(outline, runs, padding, spacing, whitePattern = "chevron") {
+    const n = outline.length, out = [];
+    if (!(padding > 0) || n < 3) return out;
+    const area = outline.reduce((sum, p, i) => { const q = outline[(i + 1) % n]; return sum + p.x * q.y - q.x * p.y; }, 0);
+    const inward = v => area > 0 ? { x: -v.y, y: v.x } : { x: v.y, y: -v.x };
+    // Each side's strip reaches the padding inward, or halfway across where
+    // the median is narrower, so opposite sides split a narrow band at its
+    // middle instead of overlapping.
+    const inner = outline.map((p, i) => {
+      const prev = outline[(i - 1 + n) % n], next = outline[(i + 1) % n];
+      const normal = unit(add(inward(unit(sub(p, prev))), inward(unit(sub(next, p)))));
+      const hit = polygonHit(outline, add(p, mul(normal, padding * 1e-3)), normal);
+      return add(p, mul(normal, Math.min(padding, hit ? hit.t / 2 : padding)));
+    });
+    for (const run of runs) {
+      if (run.color !== 'white' && run.color !== 'yellow') continue;
+      const step = spacing[run.color], index = [];
+      for (let i = run.from; ; i = (i + 1) % n) { index.push(i); if (i === run.to || index.length > n) break; }
+      if (index.length < 2 || !(step > 0)) continue;
+      const path = index.map(i => outline[i]), clip = [...path, ...index.map(i => inner[i]).reverse()];
+      const along = [0];
+      for (let k = 1; k < path.length; k++) along.push(along[k - 1] + length(sub(path[k], path[k - 1])));
+      const total = along.at(-1), strokes = [];
+      // One-direction option: white sides get parallel 45° diagonals leaning
+      // with traffic (single-direction transverse stripes) instead of chevrons.
+      const chevron = run.color === 'white' && run.flow && whitePattern !== 'diagonal';
+      const oneWay = run.color === 'white' && run.flow && whitePattern === 'diagonal';
+      for (let s = (total % step) / 2 || step / 2; s < total; s += step) {
+        let k = 1;
+        while (k < path.length - 1 && along[k] < s) k++;
+        const a = path[k - 1], b = path[k], t = unit(sub(b, a)), f = (s - along[k - 1]) / ((along[k] - along[k - 1]) || 1);
+        const nrm = inward(t), v = add(add(a, mul(sub(b, a), f)), mul(nrm, padding / 2));
+        if (chevron) {
+          const down = mul(t, run.flow);
+          strokes.push([add(v, mul(sub(down, nrm), padding * 2)), v, add(v, mul(add(down, nrm), padding * 2))]);
+        } else if (oneWay) {
+          const d = unit(add(mul(t, run.flow), nrm));
+          strokes.push([sub(v, mul(d, padding * 2)), add(v, mul(d, padding * 2))]);
+        } else {
+          const d = unit(add(t, nrm));
+          strokes.push([sub(v, mul(d, padding * 2)), add(v, mul(d, padding * 2))]);
+        }
+      }
+      if (strokes.length) out.push({ color: run.color, clip, strokes });
+    }
+    return out;
+  }
+  const validPadding = m => (m.padding == null || Number.isFinite(m.padding) && m.padding >= 0 && m.padding <= 50) &&
+    (m.paddingPaint == null || typeof m.paddingPaint === 'boolean');
+  // Ray from o along d against a closed polygon: the nearest crossing.
+  function polygonHit(polygon, o, d) {
+    let best = null;
+    for (let i = 0; i < polygon.length; i++) {
+      const a = polygon[i], b = polygon[(i + 1) % polygon.length], e = sub(b, a), den = cross(d, e);
+      if (Math.abs(den) < 1e-12) continue;
+      const t = cross(sub(a, o), e) / den, u = cross(sub(a, o), d) / den;
+      if (t > 1e-9 && u >= -1e-9 && u <= 1 + 1e-9 && (!best || t < best.t)) best = { t, p: add(o, mul(d, t)) };
+    }
+    return best;
+  }
+  function distanceToPolyline(line, p) {
+    let best = Infinity;
+    for (let i = 0; i + 1 < line.length; i++) {
+      const a = line[i], e = sub(line[i + 1], a), l = dot(e, e);
+      const q = l ? add(a, mul(e, clamp(dot(sub(p, a), e) / l, 0, 1))) : a;
+      best = Math.min(best, length(sub(p, q)));
+    }
+    return best;
+  }
+  function noseChevrons(gore, spacing, depth, reach) {
+    if (!gore.edge || gore.edge.length < 2) return null;
+    const w = gore.axis, n = { x: -w.y, y: w.x }, a = unit(add(w, n)), b = unit(sub(w, n));
+    const tolerance = Math.max(depth * 1e-4, 1e-9);
+    // The gore's middle at distance d along the axis: halfway across the
+    // polygon on the line square to the axis there.
+    const middle = d => {
+      const o = add(gore.tip, mul(w, d)), left = polygonHit(gore.polygon, o, n), right = polygonHit(gore.polygon, o, mul(n, -1));
+      return left && right ? { v: mul(add(left.p, right.p), 0.5), width: left.t + right.t } : null;
+    };
+    const chevron = d => {
+      const m = middle(d);
+      if (!m) return null;
+      const ha = polygonHit(gore.polygon, m.v, a), hb = polygonHit(gore.polygon, m.v, b);
+      if (!ha || !hb || distanceToPolyline(gore.edge, ha.p) > tolerance || distanceToPolyline(gore.edge, hb.p) > tolerance) return null;
+      return [add(m.v, mul(a, ha.t + reach * 0.05)), m.v, add(m.v, mul(b, hb.t + reach * 0.05))];
+    };
+    let far = null;
+    for (let k = 0; k <= 400 && far === null; k++) {
+      const d = depth * (1 - k / 400);
+      if (d > 0 && chevron(d)) far = d;
+    }
+    if (far === null) return null;
+    const result = [];
+    for (let d = far; d >= Math.min(far, spacing * 0.25); d -= spacing) {
+      const c = chevron(d);
+      if (c) result.push(c);
+    }
+    return result.length ? result : null;
+  }
   // Match a road median anchored to pavement edges: its surface stops at
   // the pavement margin inside the edge-line center. Keep the nose's arc
   // center and the open mouth fixed so the attached median meets it flush.
@@ -604,13 +832,16 @@
       return {inside,boundary};
     };
   }
-  function routing(item, margin = 0) {
+  // `extra`: additional drivable pavement (polygons in the item's local feet,
+  // such as U-turn loons) that movement paths may use beyond the outline.
+  function routing(item, margin = 0, extra = []) {
     // Custom medians are visual geometry; users shape their movements explicitly.
-    const key=JSON.stringify([item.approaches,margin]),hit=routingCache.get(item);
+    const key=JSON.stringify([item.approaches,margin,extra]),hit=routingCache.get(item);
     if(hit?.key===key)return hit.value;
     const polygon=outline(item,margin),holes=item.approaches.flatMap(a=>medians(a).map(m=>m.points));
-    const outer=polygonQuery(polygon),inner=holes.map(polygonQuery);
-    const value={polygon,holes,inside(point){const p=outer(point);return (p.inside||p.boundary)&&!inner.some(query=>{const h=query(point);return h.inside&&!h.boundary;});}};
+    const outer=polygonQuery(polygon),inner=holes.map(polygonQuery),added=extra.filter(e=>e.length>2).map(polygonQuery);
+    const paved=point=>{const p=outer(point);if(p.inside||p.boundary)return true;return added.some(query=>{const q=query(point);return q.inside||q.boundary;});};
+    const value={polygon,holes,extra,inside(point){return paved(point)&&!inner.some(query=>{const h=query(point);return h.inside&&!h.boundary;});}};
     routingCache.set(item,{key,value});return value;
   }
   // Follow the actual lane offsets into the conflict area. Join their inner
@@ -935,8 +1166,12 @@
       (m.spacing == null || Number.isFinite(m.spacing) && m.spacing >= 10 && m.spacing <= 40) &&
       Array.isArray(m.points) && m.points.length >= 3 && m.points.every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y) &&
         (!p.on || typeof p.on.approach === 'string' && typeof p.on.side === 'string' && Number.isFinite(p.on.f) && p.on.f >= 0 && p.on.f <= 1) &&
-        (!p.curve || ['in','out'].every(side => p.curve[side] && Number.isFinite(p.curve[side].x) && Number.isFinite(p.curve[side].y))));
+        (!p.curve || ['in','out'].every(side => p.curve[side] && Number.isFinite(p.curve[side].x) && Number.isFinite(p.curve[side].y))) &&
+        validNose(p.nose)) && validPadding(m);
   }
+  // point.nose: { setback (ft, > 0), paint } for a rounded median corner.
+  const validNose = nose => nose == null || typeof nose === 'object' && Number.isFinite(nose.setback) && nose.setback > 0 &&
+    nose.setback <= 500 && (nose.paint == null || ['white','yellow','none'].includes(nose.paint));
   function validate(item) {
     if(item.medians != null && (!Array.isArray(item.medians) || item.medians.some(m=>!validIsland(m))))return "Enter valid intersection median points and surface settings.";
     if((item.medians??[]).some(m=>!islandWithin(item,m)))return "Keep intersection medians inside the intersection pavement.";
@@ -1029,7 +1264,7 @@
     median,
     medians,
     medianSurface,
-    medianEdge, islandPoint, islandOutline, atFraction, validIsland, islandLaneEdges, islandPathInside, islandWithin,
+    medianEdge, islandPoint, islandOutline, noseCorner, roundCorners, noseStripes, validNose, insetRing, paddingStripes, validPadding, atFraction, validIsland, islandLaneEdges, islandPathInside, islandWithin,
     pulls,
     curve,
     sample,

@@ -106,3 +106,6 @@
 .matchEnd { position: absolute; transform: translate(-50%,-50%); pointer-events: auto; width: 1.3rem; height: 1.3rem; min-width: 0; padding: 0; border-radius: 50%; background: var(--hotbarColor); border: 1px solid var(--textColor); color: var(--textColor); }
 .matchEnd[aria-pressed="true"] { background: var(--selectedColor); }
 #matchLineList { flex-direction: column; margin-top: .6rem; }
+
+/* SignalMaker's compact fieldsets and native editor fields (GPL-3.0). */
+#customLinePreview { width: 100%; height: 160px; background: #55575a; object-fit: contain; }

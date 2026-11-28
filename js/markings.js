@@ -37,7 +37,7 @@
     const current = () => sheets.selected?.markings?.find(m => m.id === selected) ?? null;
     const model = () => current() ?? draft;
     const copyOptions = (from, to) => {
-      for (const key of ['variant', 'message', 'extent', 'count', 'tableWidth', 'tone', 'enhanced', 'forceBars', 'barAngle', 'aesthetic', 'aestheticColor', 'aestheticImage', 'imageFit']) if (from[key] != null) to[key] = from[key];
+      for (const key of ['customImage', 'imageWidth', 'imageLength', 'imageOffset', 'variant', 'message', 'extent', 'count', 'tableWidth', 'tone', 'enhanced', 'crosswalkColor', 'hideTransverse', 'evenBars', 'barSpacing', 'barStyle', 'forceBars', 'barAngle', 'aesthetic', 'aestheticColor', 'aestheticImage', 'imageFit']) if (from[key] != null) to[key] = from[key];
       return to;
     };
     const ppf = sheet => 12 / sheet.inchesPerPixel;
@@ -216,7 +216,7 @@
           const f = frames.get(unit);
           return ([x, y]) => ({ x: f.x + f.t.x * (y - unit) * k + f.n.x * x * k, y: f.y + f.t.y * (y - unit) * k + f.n.y * x * k });
         };
-        const parts = built.parts.map(part => ({ ...part, rings: part.rings.map(r => r.map(place(part.unit))) }));
+        const parts = built.parts.map(part => ({ ...part, ...(part.image ? { imageAngle: Math.atan2(middle.n.y, middle.n.x) } : {}), rings: part.rings.map(r => r.map(place(part.unit))) }));
         const hit = box(parts.flatMap(part => part.rings.flat()), middle.t);
         return { parts, hit, on: laneRef(track, lane), lanes: marking.laneSubset?.map(i => laneRef(track, i)) ?? [laneRef(track, lane)], center: place()([0, built.length / 2]) };
       }).filter(Boolean);
@@ -291,7 +291,9 @@
         return Math.hypot(p.x - q.x, p.y - q.y) < ppf(sheet) && t.x * u.x + t.y * u.y < -0.5;
       });
       for (const track of roads) {
-        const sides = centered(track) ? [['R', track.count, margin]] : [['L', 0, -margin], ['R', track.count, margin]];
+        // Shoulders widen the pavement: crosswalk ends meet the shoulder edge.
+        const road = sheet.roads?.find(r => r.id === track.on.road), shoulder = side => (app.roadEditor?.shoulderFeet?.(road, side) ?? 0) * ppf(sheet);
+        const sides = centered(track) ? [['R', track.count, margin + shoulder('R')]] : [['L', 0, -margin - shoulder('L')], ['R', track.count, margin + shoulder('R')]];
         for (const [side, k, extra] of sides) {
           const points = (k===0?leftEdges.get(track):boundaryLine(track,k)).map((p, i) => {
             const t = track.tangents[i];
@@ -427,7 +429,7 @@
       const bars = forced ? [] : barsAcross(a, b, sheet);
       const g = C.crosswalk(marking, { ...feet(a), t: a.t }, { ...feet(b), t: b.t }, bars.map(bar => ({ ...feet(bar), t: bar.t, width:bar.width })));
       const parts = g.parts.map(part => ({ ...part, rings: part.rings.map(r => r.map(([x, y]) => ({ x: x * k, y: y * k }))) }));
-      return { crosswalk: true, a, b, length: g.length, copies: [{ parts, hit: box(parts.flatMap(p => p.rings.flat()), unitVector(a, b)), center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }] };
+      return { crosswalk: true, a, b, length: g.length, copies: [{ parts, hit: box(parts.length ? parts.flatMap(p => p.rings.flat()) : [a, b].flatMap(p => { const t = unitVector(a, b), h = (marking.width ?? C.CROSSWALK.width) * k / 2; return [{ x: p.x - t.y * h, y: p.y + t.x * h }, { x: p.x + t.y * h, y: p.y - t.x * h }]; }), unitVector(a, b)), center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }] };
     }
 
     // Drawn into the road layer's markings group (vector in PDF downloads). With
@@ -451,13 +453,29 @@
       }
       return cuts;
     }
+    // Both ends of every crosswalk, each with the other end, for sidewalks
+    // to snap square to (sheet pixels, after any placement transform).
+    function crosswalkEnds(sheet, solved) {
+      const crossings=(sheet.markings??[]).filter(marking=>kindOf(marking)==='crosswalk');
+      if(!crossings.length)return [];
+      tracks=collect(sheet,solved);
+      const edges = crossings.some(m => m.a?.on || m.b?.on) ? pavementEdges(sheet,solved) : undefined;
+      const ends=[];
+      for(const marking of crossings) {
+        const a=endPoint(sheet,marking.a,solved,edges),b=endPoint(sheet,marking.b,solved,edges);
+        if(!a||!b)continue;
+        const [p,q]=[a,b].map(end=>app.itemTransform.apply(marking,{x:end.x,y:end.y}));
+        ends.push({id:marking.id,end:'a',x:p.x,y:p.y,other:q},{id:marking.id,end:'b',x:q.x,y:q.y,other:p});
+      }
+      return ends;
+    }
     // on (null when that level is hidden).
     function transformPlacement(placed, marking) {
       if (!placed) return placed;
       if(app.traffic.reversed && kindOf(marking)!=='crosswalk')for(const copy of placed.copies) {
         const c=copy.center??copy.hit.reduce((c,p,_,all)=>({x:c.x+p.x/all.length,y:c.y+p.y/all.length}),{x:0,y:0});
         const reverse=p=>({x:2*c.x-p.x,y:2*c.y-p.y});
-        copy.parts=copy.parts.map(part=>({...part,rings:part.rings.map(r=>r.map(reverse))}));
+        copy.parts=copy.parts.map(part=>({...part,...(part.image ? {imageAngle: (part.imageAngle ?? 0) + Math.PI} : {}),rings:part.rings.map(r=>r.map(reverse))}));
         copy.hit=copy.hit.map(reverse);
       }
       if(!marking.placementTransform)return placed;
@@ -481,8 +499,8 @@
       sheet.markings ??= [];
       const intersectionIds=new Set((sheet.intersections??[]).map(item=>item.id));
       for(const marking of sheet.markings)if(marking.trafficControl){
-        const expected=marking.type==='stopLine'?'stop':marking.type==='yieldLine'?'yield':null;
-        if(marking.trafficControl.type!==expected)delete marking.trafficControl;
+        const expected=marking.type==='stopLine'?['stop','signal']:marking.type==='yieldLine'?['yield']:[];
+        if(!expected.includes(marking.trafficControl.type))delete marking.trafficControl;
         else if(marking.trafficControl.intersection!=null&&!intersectionIds.has(marking.trafficControl.intersection))delete marking.trafficControl.intersection;
       }
       // Markings go with their lane: a removed road, approach, or lane drops them.
@@ -623,6 +641,7 @@
       if (item.kind === 'shield') Object.assign(m, { route: draft.route, size: draft.size });
       if (draft.type === 'yieldAhead') m.speed = draft.speed;
       if (item.dot && draft.dot) m.dot = true;
+      if (item.fishhook && draft.fishhook) m.fishhook = true;
       if (draft.all || shift) m.all = true;
       copyOptions(draft, m);
       if (draft.contrast) m.contrast = draft.contrastStyle;
@@ -949,6 +968,11 @@
       svg('rect', { x: -h / 2, y: 0, width: h, height: h, fill: '#55575a' }, root);
       for (const x of [-6, 6]) svg('rect', { x: x - 0.25, y: 0, width: 0.5, height: h, fill: '#ffffff' }, root);
       for (const part of built.parts) {
+        if (part.image) {
+          const b = C.bounds([part]);
+          svg('image', { href: part.image.src, x: b.x0, y: top - b.y1, width: b.x1 - b.x0, height: b.y1 - b.y0, preserveAspectRatio: 'none' }, root);
+          continue;
+        }
         const attrs = { d: part.rings.map(r => `M${r.map(([x, y]) => `${x.toFixed(3)} ${(top - y).toFixed(3)}`).join('L')}Z`).join(''), fill: part.fill, 'fill-rule': part.rule };
         if (part.stroke) Object.assign(attrs, { stroke: part.strokeColor ?? '#000000', 'stroke-width': part.stroke, 'stroke-linejoin': 'round' });
         svg('path', attrs, root);
@@ -984,6 +1008,13 @@
         });
         favorites.append(grid,button,item.id,item.name,populate,{headings:hasFavorites,otherLabel:'Other markings'});
       }
+      const custom = document.createElement('button'); custom.type = 'button'; custom.className = 'iconGridItem';
+      custom.id = 'addCustomMarking'; custom.textContent = '+ Custom Marking';
+      custom.addEventListener('click', () => {
+        if (lines) { lines.choose({ id: 'custom' }); picker.close(); get('customLineFile').click(); }
+        else get('customMarkingFile').click();
+      });
+      grid.append(custom);
       get('markingSearchStatus').textContent = matches.length ? `${matches.length} markings` : 'No matching markings.';
     }
     function choose(item) {
@@ -1045,6 +1076,36 @@
       if (m) { apply(m); changed(); }
       else { apply(draft); updatePanel(); if (hover?.point) hover = refreshHover(hover.point); refreshOverlay(); }
     }
+    get('uploadCustomMarking').addEventListener('click', () => get('customMarkingFile').click());
+    let customUploadRequest = 0;
+    get('customMarkingFile').addEventListener('change', async event => {
+      const file = event.target.files[0]; event.target.value = ''; if (!file) return;
+      const request = ++customUploadRequest, target = current(), sheet = sheets.selected;
+      const status = text => { tell(text); if (picker.open) get('markingSearchStatus').textContent = text; };
+      if (file.size > 20 * 1024 * 1024) { status('Choose an image smaller than 20 MB.'); return; }
+      status('Loading marking…'); const url = URL.createObjectURL(file);
+      try {
+        const image = new Image(); image.src = url; await image.decode();
+        if (!image.naturalWidth || !image.naturalHeight) throw Error('Empty image');
+        // SignalMaker's native upload convention: freeze artwork as a local PNG.
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 2048 / Math.max(image.naturalWidth, image.naturalHeight));
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale)); canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+        if (request !== customUploadRequest || sheet !== sheets.selected || (target && current() !== target)) return;
+        if (target && kindOf(target) === 'crosswalk') select(null);
+        const m = current() ?? draft;
+        m.type = 'customImage'; m.customImage = { src: canvas.toDataURL('image/png'), width: canvas.width, height: canvas.height, name: file.name };
+        m.imageWidth = 8; m.imageLength = Math.max(.1, Math.min(1000, 8 * canvas.height / canvas.width)); m.imageOffset = 0;
+        delete m.repeat;
+        if (current()) changed('Custom marking uploaded.'); else updatePanel();
+        if (picker.open) picker.close();
+        tell('Set the image dimensions, then hover a lane and click to place.');
+      } catch { status('Could not read that image. Try another image file.'); }
+      finally { URL.revokeObjectURL(url); }
+    });
+    for (const [id, key] of [['customImageWidth', 'imageWidth'], ['customImageLength', 'imageLength'], ['customImageOffset', 'imageOffset']])
+      get(id).addEventListener('input', event => { if (event.target.checkValidity() && Number.isFinite(event.target.valueAsNumber)) edit(m => { m[key] = event.target.valueAsNumber; }); });
     get('markingText').addEventListener('input', event => {
       const text = event.target.value.toUpperCase();
       const bad = C.unsupported(text);
@@ -1069,12 +1130,17 @@
     });
     for (const [id, key] of [['markingVariant', 'variant'], ['markingBlockMessage', 'message'], ['markingAestheticTone', 'tone']])
       get(id).addEventListener('change', event => edit(m => { m[key] = event.target.value; }));
+    get('markingTransverse').addEventListener('change', event => edit(m => { m.hideTransverse = !event.target.checked; }));
+    get('markingEvenBars').addEventListener('change', event => edit(m => { m.evenBars = event.target.checked; }));
+    get('markingBarStyle').addEventListener('change', event => edit(m => { m.barStyle = event.target.value; }));
+    pair('markingBarSpacing', (m, v) => { m.barSpacing = v; }, () => model().barSpacing ?? 6);
     get('markingForceBars').addEventListener('change', event => edit(m => { m.forceBars = event.target.checked; delete m.barDirection; delete m.barSource; }));
     pair('markingBarAngle', (m, v) => {
       m.forceBars = true;
       m.barAngle = v;
       delete m.barDirection; delete m.barSource;
     }, () => model().barAngle ?? 0);
+    get('markingCrosswalkColor').addEventListener('change', event => edit(m => { m.crosswalkColor = event.target.value; }));
     get('markingEnhanced').addEventListener('change', event => edit(m => {
       m.enhanced = event.target.checked;
       if (m.type === 'crosswalkSpecial') m.type = 'crosswalk';
@@ -1126,6 +1192,7 @@
     get('markingSize').addEventListener('change', event => edit(m => { m.size = event.target.value; }));
     get('markingSpeed').addEventListener('change', event => edit(m => { m.speed = event.target.value; }));
     get('markingDot').addEventListener('change', event => edit(m => { if (event.target.checked) m.dot = true; else delete m.dot; }));
+    get('markingFishhook').addEventListener('change', event => edit(m => { if (event.target.checked) m.fishhook = true; else delete m.fishhook; }));
     get('markingAllLanes').addEventListener('change', event => edit(m => { if (event.target.checked) m.all = true; else delete m.all; }));
     get('markingContrast').addEventListener('change', event => edit(m => {
       const style = get('markingContrastStyle').value;
@@ -1149,6 +1216,9 @@
       if (draft === m && m.contrast) preview.contrast = m.contrastStyle;
       get('markingPreview').src = thumbnail({ ...preview, id: undefined, on: undefined, back: undefined, repeat: undefined });
       const set = (id, value) => { if (document.activeElement !== get(id)) get(id).value = value; };
+      get('customImageFields').hidden = kind !== 'image';
+      set('customImageWidth', m.imageWidth ?? 8); set('customImageLength', m.imageLength ?? 8); set('customImageOffset', m.imageOffset ?? 0);
+      get('customImageName').textContent = m.customImage?.name ?? 'No image uploaded.';
       const variants = C.variantsFor(m);
       get('markingVariantFields').hidden = !variants;
       if (variants) {
@@ -1168,12 +1238,24 @@
       get('markingTableFields').hidden = m.type !== 'speedHump' || !/^(table|crosswalk)/.test(m.variant ?? '');
       set('markingTableWidth', m.tableWidth ?? C.HUMP.table); set('markingTableWidthValue', m.tableWidth ?? C.HUMP.table);
       const aesthetic = C.isAesthetic(m);
+      get('markingCrosswalkColorRow').hidden = kind !== 'crosswalk';
+      set('markingCrosswalkColor', m.crosswalkColor === 'yellow' ? 'yellow' : 'white');
       get('markingEnhancedRow').hidden = kind !== 'crosswalk';
       get('markingEnhanced').checked = Boolean(m.enhanced || m.type === 'crosswalkSpecial');
       const enhanced = kind === 'crosswalk' && get('markingEnhanced').checked;
+      get('markingTransverseRow').hidden = kind !== 'crosswalk';
+      get('markingTransverse').checked = !m.hideTransverse;
+      get('markingBarStyleRow').hidden = !enhanced;
+      set('markingBarStyle', m.barStyle === 'pair' ? 'pair' : 'single');
+      get('markingEvenBarsRow').hidden = !enhanced;
+      get('markingEvenBars').checked = Boolean(m.evenBars);
+      get('markingBarSpacingRow').hidden = !enhanced || !(m.evenBars || forceBars(m));
+      for (const [id, value] of [['markingBarSpacing', m.barSpacing ?? 6]]) {
+        set(id, value); set(`${id}Value`, value);
+      }
       get('markingForceBarsRow').hidden = !enhanced;
       get('markingForceBars').checked = Boolean(forceBars(m));
-      const override = enhanced && forceBars(m);
+      const override = enhanced && (forceBars(m) || m.evenBars);
       get('markingBarAngleRow').hidden = !override;
       set('markingBarAngle', m.barAngle ?? 0); set('markingBarAngleValue', m.barAngle ?? 0);
       get('markingAestheticToggleRow').hidden = kind !== 'crosswalk';
@@ -1204,6 +1286,8 @@
       if (kind === 'crosswalk') { set('markingCrosswalkWidth', m.width ?? C.CROSSWALK.width); set('markingCrosswalkWidthValue', m.width ?? C.CROSSWALK.width); }
       get('markingDotRow').hidden = !item?.dot;
       get('markingDot').checked = Boolean(m.dot || m.type === 'roundabout');
+      get('markingFishhookRow').hidden = !item?.fishhook;
+      get('markingFishhook').checked = Boolean(m.fishhook);
       set('markingSpeed', m.speed ?? 'fast');
       get('markingLineFields').hidden = kind === 'crosswalk' || kind === 'surface';
       get('markingAllLanes').checked = Boolean(m.all);
@@ -1299,9 +1383,25 @@
       const result=[];
       let solved;
       for(const marking of sheet.markings??[]) {
-        const virtual=signalStops&&marking.type==='stopLine'&&marking.trafficControl?.unlinked!==true;
+        const virtual=signalStops&&marking.type==='stopLine'&&marking.trafficControl?.unlinked!==true&&marking.trafficControl?.type!=='signal';
         if(signalStops&&!virtual)continue;
         const control=virtual?{type:'stop',intersection:marking.trafficControl?.intersection}:marking.trafficControl;
+        // A signal on a road stop line gates every movement crossing it (a
+        // road-to-road join, say). Its intersection link only supplies phasing;
+        // it never joins that intersection's movements or turn-taking.
+        if(control?.type==='signal'&&marking.type==='stopLine'&&!virtual) {
+          const placed=transformPlacement(layout(sheet,{...marking,contrast:false}),marking);
+          for(const [i,copy] of (placed?.copies??[]).entries()) {
+            const a=copy.hit[0],b=copy.hit[1],length=Math.hypot(b.x-a.x,b.y-a.y);
+            if(!length)continue;
+            const road=sheet.roads.find(r=>r.id===copy.on.road);
+            result.push({id:`roadSignal:${marking.id}:${i}`,marking:marking.id,type:'roadSignal',signal:{
+              intersection:control.intersection,phases:[...(control.phases??[])],timing:{...(control.timing??{})}},
+              on:copy.lanes,controlledLanes:[],direction:{x:(b.x-a.x)/length,y:(b.y-a.y)/length},points:copy.parts.flatMap(part=>part.rings.flat()),
+              level:copy.on.road!=null?(road?.level??1):(sheet.intersections?.find(i=>i.id===copy.on.intersection)?.level??1)});
+          }
+          continue;
+        }
         if(!control||!['stop','yield'].includes(control.type)||marking.type!==(control.type==='stop'?'stopLine':'yieldLine'))continue;
         const placed=transformPlacement(layout(sheet,{...marking,contrast:false}),marking);
         for(const [i,copy] of (placed?.copies??[]).entries()) {
@@ -1349,7 +1449,7 @@
       return result;
     }
     const outlines = id => drawn.get(id)?.copies.map(copy => copy.hit) ?? [];
-    app.markings = { simulatorControls, selectedItem:()=>!panel.hidden && tab==='lateral' && current()?{kind:'markings',id:selected}:null, diagnostics: () => structuredClone({selected,tab,draft,crosswalkStart}), draw, updateDrawing, crosswalkCuts, refreshOverlay, capture, rehome, openPicker, focusAt, hitAt, anchorAt, outlines, showTab, draftType: () => draft.type, tab: () => tab };
+    app.markings = { simulatorControls, selectedItem:()=>!panel.hidden && tab==='lateral' && current()?{kind:'markings',id:selected}:null, diagnostics: () => structuredClone({selected,tab,draft,crosswalkStart}), draw, updateDrawing, crosswalkCuts, crosswalkEnds, refreshOverlay, capture, rehome, openPicker, focusAt, hitAt, anchorAt, outlines, showTab, draftType: () => draft.type, tab: () => tab };
     showTab('lateral');
     updatePanel();
     app.roadEditor.render();

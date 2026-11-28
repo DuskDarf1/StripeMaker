@@ -36,6 +36,10 @@
     const margin = roads.pavementMarginFeet;
     // New medians start at this width (ft); it is editable starting geometry.
     const NEW_MEDIAN_FEET = 6;
+    // Painted gore ahead of a rounded median nose: 711-001 sheet 8 "Traffic
+    // Channelization at Gore", 18" white chevrons 20 ft apart.
+    const NOSE_CHEVRON_FEET = 20;
+    const NOSE_HANDLE_PIXELS = 16; // a sharp nose's handle sits this far inside its tip
     const scale = (sheet) => 12 / sheet.inchesPerPixel;
     const svg = (tag, attrs, parent) => {
       const e = document.createElementNS(SVG, tag);
@@ -578,7 +582,8 @@
       for (const surface of RB.surfaces(item, margin)) {
         const d = path(surface.points.map(convert));
         const fill = surface.fill === "grass" ? roads.medianStyle.grass : surface.fill === "concrete" ? roads.medianStyle.concrete : surface.fill;
-        svg("path", { d, fill }, parent);
+        // Islands a sidewalk can cross on top of (elements.js lays sidewalks over them).
+        svg("path", { d, fill, ...(surface.kind !== "apron" && surface.kind !== "island" ? { "data-island": surface.kind } : {}) }, parent);
         if (!surface.curb) continue;
         const id = `roundabout-curb-${item.id}-${clipCount++}`;
         const clip = svg("clipPath", { id }, parent);
@@ -798,7 +803,7 @@
       }
     }
     function paintedMedianFields(model, key, defaultColor, parent = fields) {
-      const chevrons=(model.color??defaultColor)==='white';
+      const white=(model.color??defaultColor)==='white',chevrons=white&&model.whitePattern!=='diagonal';
       const choices = [
         field("Color", model.color ?? defaultColor, (v) => change(() => (model.color = v)), {
           key: `${key}-color`, choices: [["yellow", "Yellow (opposing traffic)"], ["white", "White (same direction)"], ["none", "No paint (asphalt)"]],
@@ -807,6 +812,10 @@
           key: `${key}-lean`, choices: chevrons?[["right","Point right"],["left","Point left"]]:[["right", "╱ Lean right"], ["left", "╲ Lean left"]],
         }),
       ];
+      // White paint: chevrons, or one-direction diagonals (whitePattern).
+      if (white) choices.push(field("White stripes", model.whitePattern ?? "chevron", (v) => change(() => { if (v === "diagonal") model.whitePattern = v; else delete model.whitePattern; }), {
+        key: `${key}-whitePattern`, choices: [["chevron", "Chevrons"], ["diagonal", "One direction (diagonals)"]],
+      }));
       for (const input of choices) parent.append(input.parentElement);
       choices[1].parentElement.hidden=model.color==='none';
       if(model.color==='none')checkbox('Hide adjacent edge lines',Boolean(model.hideEdgeLines),v=>change(()=>model.hideEdgeLines=v),parent);
@@ -838,18 +847,11 @@
     let islandDraft = null, selectedIsland = null, islandTap = null;
     const islandInstructions = "Click median corners inside the intersection. Points snap to approach lane lines, mouths, medians and corners. Click the first point, double-click, or press Enter/Escape to finish; fewer than three points cancel.";
     function renderIslands(item) {
-      heading("Intersection medians");
-      button(islandDraft ? "Finish Intersection Median" : "Add Intersection Median", () => {
-        if (islandDraft) finishIsland();
-        else {
-          selectedIsland = null;
-          islandDraft = { item: item.id, points: [], cursor: null };
-          tell(islandInstructions);
-          renderFields(); refreshOverlay();
-        }
-      }, fields);
-      if (islandDraft) { hint(islandInstructions); return; }
+      // New intersection medians are drawn with Elements › Add Median by
+      // clicking where movement edges cross inside the intersection.
+      if (islandDraft) { heading("Intersection medians"); hint(islandInstructions); return; }
       if (!item.medians?.length) return;
+      heading("Intersection medians");
       hint("Medians guide movement paths. A movement blocked completely by a median is unavailable to simulated traffic.");
       field("Intersection median", selectedIsland ?? "", value => {
         selectedIsland = value || null; renderFields(); refreshOverlay();
@@ -860,10 +862,29 @@
         key:"island-surface", choices:[["grass","Grass"],["concrete","Concrete"],["painted","Painted"]]
       });
       if (median.type === "painted") paintedMedianFields(median,"island","yellow");
+      else {
+        // Padding: the surface sits back from the outline with pavement, its
+        // band optionally marked in the edge line's color.
+        field("Padding (ft)",median.padding??0,v=>change(()=>{const feet=Math.round(v*10)/10;if(feet>0)median.padding=feet;else{delete median.padding;delete median.paddingPaint;}}),
+          {key:"island-padding",min:0,max:50,step:0.5});
+        if(median.padding>0)checkbox("Mark padding",Boolean(median.paddingPaint),v=>change(()=>{if(v)median.paddingPaint=true;else delete median.paddingPaint;}));
+        noseFields(item,median);
+      }
       hint("Drag square points to shape the median. Arrow keys nudge; Delete removes a point. Double-click a point, or press Enter on it, to curve it. Snapped points follow their approach; nudging detaches them.");
       button("Delete Intersection Median",()=>change(()=>{
         item.medians=item.medians.filter(m=>m!==median); selectedIsland=null;
       }),fields);
+    }
+    // Rounded noses on this median's sharp corners, plus their painted gores.
+    function noseFields(item,median) {
+      hint("Drag the round handle at a sharp corner back to round the nose; the gore ahead of it is painted.");
+      median.points.forEach((point,index)=>{
+        if(!(point.nose?.setback>0)||point.curve)return;
+        field(`Point ${index+1} nose setback (ft)`,point.nose.setback,v=>change(()=>setNose(sheets.selected,item,median.id,point,v,point.nose)),
+          {key:`island-nose-${index}`,min:0,max:500,step:0.1});
+        field(`Point ${index+1} gore`,point.nose.paint??"yellow",v=>change(()=>point.nose.paint=v),
+          {key:`island-nose-paint-${index}`,choices:[["white","White chevrons"],["yellow","Yellow diagonals"],["none","Unpainted"]]});
+      });
     }
     function finishIsland(cancelInvalid = false) {
       const draft=islandDraft, item=current();
@@ -942,8 +963,10 @@
       const point=median.points[index];
       change(()=>{
         if(point.curve){delete point.curve;return;}
+        delete point.nose;
         const p=G.islandPoint(item,point),prev=G.islandPoint(item,median.points[(index+median.points.length-1)%median.points.length]),next=G.islandPoint(item,median.points[(index+1)%median.points.length]);
-        Object.assign(point,{x:p.x,y:p.y});delete point.on;
+        // Anchored points keep their anchor; the curve shapes the legs away from the edge.
+        if(!point.on)Object.assign(point,{x:p.x,y:p.y});
         const tangent=G.mul(G.unit(G.sub(next,prev)),Math.min(G.length(G.sub(p,prev)),G.length(G.sub(p,next)))/3);
         point.curve={in:G.mul(tangent,-1),out:tangent};
       });
@@ -963,6 +986,7 @@
             remove:()=>{if(median.points.length>3)change(()=>median.points.splice(index,1));}};
           const handle=control(convert(p),`Median point ${index+1}`,`island-${median.id}-${index}`,()=>toggleIslandCurve(item,median,index),info,"rect");
           handle.onclick=e=>e.stopPropagation();
+          noseControl(item,median,index,points,convert);
 
           if(!stored.curve) return;
           for(const side of ["in","out"]) {
@@ -979,6 +1003,45 @@
         if(islandDraft.cursor){const p=convert(islandDraft.cursor);svg("circle",{cx:p.x,cy:p.y,r:14,class:"roadSnap"},guides);}
       }
     }
+    // A round handle just inside each sharp corner of a grass or concrete
+    // median: drag it back (or use the arrow keys) to round the nose.
+    function noseControl(item,median,index,outline,convert) {
+      const stored=median.points[index];
+      if(median.type==='painted'||stored.curve)return;
+      const tip=G.islandPoint(item,stored),i=outline.findIndex(q=>Math.abs(q.x-tip.x)<1e-4&&Math.abs(q.y-tip.y)<1e-4);
+      const corner=i>=0&&G.noseCorner(outline,i);
+      if(!corner)return;
+      const actual=islandNoses(item,median).gores.find(g=>g.key===index)?.setback??0;
+      const from=convert(tip),toward=G.unit(G.sub(convert(G.add(tip,corner.axis)),from));
+      const at=G.add(from,G.mul(toward,Math.max(NOSE_HANDLE_PIXELS,G.length(G.sub(convert(G.add(tip,G.mul(corner.axis,actual))),from)))));
+      const handle=control(at,`Median point ${index+1} nose${stored.nose?.setback>0?`, rounded ${Math.round(actual*10)/10} ft back`:""}`,`island-${median.id}-${index}-nose`,null,{type:"islandNose",median:median.id,index,axis:corner.axis,
+        remove:()=>stored.nose&&change(()=>delete stored.nose)});
+      handle.classList.add("medianNoseHandle");
+      const keys=handle.onkeydown;
+      handle.onkeydown=event=>{
+        const step={ArrowUp:1,ArrowRight:1,ArrowDown:-1,ArrowLeft:-1}[event.key];
+        if(!step)return keys(event);
+        event.preventDefault();event.stopPropagation();
+        change(()=>setNose(sheets.selected,item,median.id,stored,(stored.nose?.setback??0)+step*(event.shiftKey?10:1),stored.nose));
+      };
+      handle.onclick=e=>e.stopPropagation();
+    }
+    function setNose(sheet,item,medianId,point,setback,prior) {
+      setback=Math.round(Math.max(0,setback)*10)/10;
+      if(!(setback>0)){delete point.nose;return;}
+      point.nose={...(prior??{paint:defaultNosePaint(sheet,item,medianId,point)}),setback};
+    }
+    // The gore takes the color of the edge lines meeting at the tip: white
+    // chevrons if either is white, otherwise yellow diagonals.
+    function defaultNosePaint(sheet,item,medianId,point) {
+      const median=item.medians.find(m=>m.id===medianId),line=islandLine(sheet,item,median),tip=world(sheet,item,G.islandPoint(item,point));
+      const lengths=[0];for(let i=1;i<line.points.length;i++)lengths.push(lengths[i-1]+G.length(G.sub(line.points[i],line.points[i-1])));
+      const total=lengths.at(-1)||1,i=line.points.findIndex(p=>G.length(G.sub(p,tip))<1e-3);
+      if(i<0)return "yellow";
+      const f=lengths[i]/total,eps=1e-4,at=[f,...(f<eps?[1]:f>1-eps?[0]:[])];
+      const covering=(sheet.lines??[]).filter(l=>app.longitudinal.keyOf(l.on??{})===line.key&&at.some(x=>l.from<=x+eps&&l.to>=x-eps));
+      return covering.some(l=>l.color==="white")?"white":"yellow";
+    }
     function islandLine(sheet, item, median) {
       let points = G.islandOutline(item, median).map(p => world(sheet, item, p));
       const painted = median.type === 'painted', white = median.color === 'white';
@@ -991,15 +1054,45 @@
       const on = { intersection: item.id, median: median.id };
       return { key: app.longitudinal.keyOf(on), points: points.length ? [...points, points[0]] : [], on, edge: true, base };
     }
+    // Rounded noses (point.nose, feet) apply to raised and grass medians;
+    // a painted median is already flush paint at every corner.
+    function islandNoses(item,median) {
+      const outline=G.islandOutline(item,median);
+      if(median.type==='painted')return {outline,gores:[]};
+      const corners=median.points.map(p=>G.islandPoint(item,p));
+      const tips=median.points.flatMap((p,i)=>p.nose?.setback>0&&!p.curve?[{...corners[i],setback:p.nose.setback,key:i}]:[]);
+      return tips.length?G.roundCorners(outline,tips,corners):{outline,gores:[]};
+    }
     function drawIslands(sheet,item,parent,convert) {
       for(const median of item.medians??[]) {
+        const noses=islandNoses(item,median);
         const points=G.islandOutline(item,median).map(convert),pixelsPerFoot=G.length(G.sub(convert({x:1,y:0}),convert({x:0,y:0})));
         // Match approach medians: keep the edge-line center on the outline and
         // leave the existing 8-inch pavement margin before the grass or curb.
-        const surface = islandSurface(median,points,pixelsPerFoot);
+        const padding=median.type==='painted'?0:Math.min(Number(median.padding)||0,50)*pixelsPerFoot;
+        const base=islandSurface(median,noses.outline.map(convert),pixelsPerFoot),surface=padding?G.insetRing(base,padding):base;
         const group=svg("g",{"data-intersection-median":median.id},parent);
-        svg("path",{d:path(surface),...(median.type==='painted'?{class:"roadBand"}:{fill:roads.medianStyle[median.type]??roads.medianStyle.grass})},group);
-        if(median.type!=='grass' && !(median.type==='painted'&&median.color==='none')) {
+        if(surface.length>2)svg("path",{d:path(surface),...(median.type==='painted'?{class:"roadBand"}:{fill:roads.medianStyle[median.type]??roads.medianStyle.grass})},group);
+        // The edge lines still meet at the original tip; the gore ahead of
+        // the nose is painted between them.
+        for(const gore of noses.gores) {
+          const nose=median.points[gore.key].nose,id=`intersection-island-${item.id}-${median.id}-nose-${gore.key}`,clip=svg("clipPath",{id},group);
+          svg("path",{d:path(gore.polygon.map(convert))},clip);
+          const clipped=svg("g",{"clip-path":`url(#${id})`,"data-median-nose":gore.key},group);
+          for(const stroke of G.noseStripes(gore,nose.paint,nose.paint==='white'?NOSE_CHEVRON_FEET:(median.spacing||NOSE_CHEVRON_FEET),median.whitePattern))
+            svg("path",{d:line(stroke.map(convert)),fill:"none",stroke:nose.paint==='white'?roads.markingStyle.white:roads.markingStyle.yellow,"stroke-width":roads.paintedMedianStyle.stripeFeet*pixelsPerFoot,"stroke-linejoin":"miter"},clipped);
+        }
+        // Padding markings follow the edge line's color, diagonals unless
+        // white (chevrons need a traffic direction, unknown inside here).
+        if(padding&&median.paddingPaint) {
+          const color=islandLine(sheet,item,median).base?.color==='white'?'white':'yellow';
+          const corners=median.points.map(p=>convert(G.islandPoint(item,p))).map(c=>points.findIndex(q=>G.length(G.sub(q,c))<1e-6));
+          const runs=corners.every(i=>i>=0)?corners.map((from,k)=>({from,to:corners[(k+1)%corners.length],color,flow:0}))
+            :[{from:0,to:points.length-1,color,flow:0},{from:points.length-1,to:0,color,flow:0}];
+          roads.drawPaddingStripes(sheet,`intersection-island-${item.id}-${median.id}`,points,surface,noses.gores.map(g=>({polygon:g.polygon.map(convert)})),
+            runs,padding,median.spacing||NOSE_CHEVRON_FEET,group);
+        }
+        if(surface.length>2&&median.type!=='grass' && !(median.type==='painted'&&median.color==='none')) {
           const id=`intersection-island-${item.id}-${median.id}`,clip=svg("clipPath",{id},group);
           svg("path",{d:path(surface)},clip);
           const clipped=svg("g",{"clip-path":`url(#${id})`},group);
@@ -1011,9 +1104,36 @@
             roads.drawMedianHatching(points,median.points.map(p=>convert(G.islandPoint(item,p))),inner,median,clipped,pixelsPerFoot,`${id}-stripes`);
           }
         }
-        const line=islandLine(sheet,item,median),edge=svg("g",{"data-median-edge":median.id},group);
-        app.longitudinal.drawTarget(sheet,line.key,line.points,line.base,edge,[],{edge:true,closed:true});
+        const edgeLine=islandLine(sheet,item,median),edge=svg("g",{"data-median-edge":median.id},group);
+        // Along a painted nose gore the gore's color replaces the edge lines:
+        // an 8" white gore line with chevrons, a 6" yellow line with diagonals
+        // (711-001 sheet 8). The outline's own lines are cut out there.
+        const paintedNoses=noses.gores.filter(g=>["white","yellow"].includes(median.points[g.key].nose.paint));
+        const hide=paintedNoses.flatMap(gore=>noseEdgeSpan(sheet,item,gore,edgeLine.points));
+        app.longitudinal.drawTarget(sheet,edgeLine.key,edgeLine.points,edgeLine.base,edge,[],{edge:true,closed:true,hide,defaultLine:true});
+        for(const gore of paintedNoses) {
+          const white=median.points[gore.key].nose.paint==="white";
+          svg("path",{d:line(gore.edge.map(convert)),fill:"none","data-median-nose-edge":gore.key,stroke:white?roads.markingStyle.white:roads.markingStyle.yellow,
+            "stroke-width":(white?roads.paintedMedianStyle.whiteLineFeet:roads.markingStyle.lineFeet)*pixelsPerFoot,"stroke-linejoin":"miter"},edge);
+        }
       }
+    }
+    // The stretch of the closed edge-line target beside a nose gore, as
+    // [from, to] fractions (split where it passes the loop's start).
+    function noseEdgeSpan(sheet,item,gore,points) {
+      const lengths=[0];for(let i=1;i<points.length;i++)lengths.push(lengths[i-1]+G.length(G.sub(points[i],points[i-1])));
+      const total=lengths.at(-1),tip=world(sheet,item,gore.tip),i=points.findIndex(p=>G.length(G.sub(p,tip))<1e-3);
+      if(i<0||!(total>0))return [];
+      const at=gore.edge.findIndex(p=>G.length(G.sub(p,gore.tip))<1e-6),edge=gore.edge.map(p=>world(sheet,item,p));
+      let before=0,after=0;
+      for(let k=1;k<edge.length;k++) {
+        const step=G.length(G.sub(edge[k],edge[k-1]));
+        if(k<=at)before+=step;else after+=step;
+      }
+      const a=(lengths[i]-before)/total,b=(lengths[i]+after)/total;
+      if(a<0)return [[a+1,1],[0,b]];
+      if(b>1)return [[a,1],[0,b-1]];
+      return [[a,b]];
     }
     function islandSurface(median,points,pixelsPerFoot) {
       return median.type==='painted'?points:roads.insetPolygon(points,margin*pixelsPerFoot);
@@ -1198,7 +1318,7 @@
         for (const median of G.medians(a)) {
           if (median.surface === "painted") continue; // flush pavement, no turf or raised curb
           const d = path(G.medianSurface(a, median, margin).map(convert));
-          svg("path", { d, fill: roads.medianStyle[median.surface] ?? roads.medianStyle.grass }, parent);
+          svg("path", { d, fill: roads.medianStyle[median.surface] ?? roads.medianStyle.grass, "data-island": "median" }, parent);
           if (median.surface !== "concrete") continue;
           // Reuse the existing median renderer's cited curb dimension and its
           // inside-clipped stroke, including in vector PDF output.
@@ -1328,11 +1448,24 @@
     const pavementDrawingCache = new WeakMap();
     const lineTargetCache = new WeakMap();
     const routeCache = new WeakMap();
-    function movementRoutes(item) {
-      const key = JSON.stringify([item.approaches, item.movements]);
+    // Drivable pavement (Elements › Add Pavement, such as U-turn loons) touching
+    // this intersection, in its local feet: movement paths may use it.
+    function extraPavement(sheet, item) {
+      const areas = sheet && app.roadEditor?.drivableAreas?.(sheet);
+      if (!areas?.length) return [];
+      const outline = G.outline(item, margin), pad = 2;
+      const xs = outline.map(p => p.x), ys = outline.map(p => p.y);
+      const box = { x0: Math.min(...xs) - pad, x1: Math.max(...xs) + pad, y0: Math.min(...ys) - pad, y1: Math.max(...ys) + pad };
+      return areas.map(area => area.map(p => local(sheet, item, p)))
+        .filter(area => area.some(p => p.x >= box.x0 && p.x <= box.x1 && p.y >= box.y0 && p.y <= box.y1))
+        .map(area => area.map(p => ({ x: +p.x.toFixed(3), y: +p.y.toFixed(3) })));
+    }
+    function movementRoutes(item, sheet = sheets.selected) {
+      const extra = extraPavement(sheet, item);
+      const key = JSON.stringify([item.approaches, item.movements, extra]);
       let cached = routeCache.get(item);
       if (cached?.key !== key) {
-        cached = { key, paths: G.routes(item, G.routing(item, margin)) };
+        cached = { key, paths: G.routes(item, G.routing(item, margin, extra)) };
         routeCache.set(item, cached);
       }
       return cached.paths;
@@ -1719,7 +1852,7 @@
       let points = [p, dragging.cursor];
       if(dragging.target&&dragging.reversed) {
         const b=item.approaches.find(a=>a.id===dragging.target.approach),index=b.inLanes.indexOf(dragging.target.output);
-        points=round(item)?RB.path(item,b,index,a,j).slice().reverse():G.route(item,G.movement(b,index,a,j),G.routing(item,margin)).slice().reverse();
+        points=round(item)?RB.path(item,b,index,a,j).slice().reverse():G.route(item,G.movement(b,index,a,j),G.routing(item,margin,extraPavement(sheets.selected,item))).slice().reverse();
       } else if (dragging.target && round(item)) {
         // The preview follows the roundabout: round the circle in its lane.
         const b = item.approaches.find((x) => x.id === dragging.target.approach);
@@ -1727,7 +1860,7 @@
       } else if (dragging.target) {
         const b = item.approaches.find((a) => a.id === dragging.target.approach),
           m = G.movement(a, a.inLanes.indexOf(dragging.input), b, b.outLanes.indexOf(dragging.target.output));
-        points = G.route(item, m, G.routing(item, margin));
+        points = G.route(item, m, G.routing(item, margin, extraPavement(sheets.selected, item)));
       }
       svg(
         "path",
@@ -2092,7 +2225,7 @@
       });
     }
     function startDrag(event, info) {
-      if(!["islandPoint","islandCurve"].includes(info.type))selectedIsland=null;
+      if(!["islandPoint","islandCurve","islandNose"].includes(info.type))selectedIsland=null;
       const item = current();
       if (!item) return;
       const sheet = sheets.selected;
@@ -2155,7 +2288,12 @@
         old = before.approaches.find((a) => a.id === d.approach);
       const validBefore = structuredClone(item);
       snap = null;
-      if (d.type === "islandPoint" || d.type === "islandCurve") {
+      if (d.type === "islandNose") {
+        // Pull the sharp point back along its bisector; zero is sharp again.
+        const point=item.medians.find(m=>m.id===d.median).points[d.index];
+        const prior=before.medians.find(m=>m.id===d.median).points[d.index];
+        setNose(d.sheet,item,d.median,point,(prior.nose?.setback??0)+G.dot(delta,d.axis),prior.nose);
+      } else if (d.type === "islandPoint" || d.type === "islandCurve") {
         const median=item.medians.find(m=>m.id===d.median),point=median.points[d.index];
         const prior=before.medians.find(m=>m.id===d.median).points[d.index],origin=G.islandPoint(before,prior);
         if(d.type==='islandCurve') {
@@ -2170,7 +2308,6 @@
             const shared=item.medians.find(m=>m.id===oldMedian.id)?.points[index];
             if(!shared)continue;
             delete shared.on;Object.assign(shared,at??target);
-            if(at?.on)delete shared.curve;
           }
         }
       } else if (d.type === "body") {
@@ -2754,6 +2891,25 @@
       selectedItem:()=>active()&&selected?{kind:"intersections",id:selected}:null,
       rotateGeometry:rotate,
       diagnostics: () => structuredClone({selected,chosen,inputLane,chosenMovement}),
+      // Elements › Add Median: a median whose corners are sheet points inside
+      // an ordinary intersection becomes one of its free medians (local feet).
+      // Returns null when the outline leaves the intersection pavement.
+      addMedian(sheet, id, points, props = {}) {
+        const item = (sheet.intersections ?? []).find(x => x.id === id);
+        if (!item || round(item)) return null;
+        normalize(item);
+        const median = { id: G.id(), type: "grass", color: "yellow", lean: "right", spacing: 20, ...props,
+          points: points.map(p => {
+            const q = local(sheet, item, p), point = { x: q.x, y: q.y };
+            // Bézier handles arrive in sheet pixels; store them in local feet.
+            const vec = v => { const e = local(sheet, item, { x: p.x + v.x, y: p.y + v.y }); return { x: e.x - q.x, y: e.y - q.y }; };
+            if (p.curve) point.curve = Object.fromEntries(Object.entries(p.curve).map(([k, v]) => [k, vec(v)]));
+            return point;
+          }) };
+        if (!G.islandWithin(item, median)) return null;
+        (item.medians ??= []).push(median);
+        return median;
+      },
       // For selection: an intersection's pavement outline (sheet pixels).
       outlineOf(sheet, item) {
         return outline(item, margin).map((p) => world(sheet, item, p));
@@ -3102,7 +3258,7 @@
               }
             }
           } else {
-            const paths = movementRoutes(item);
+            const paths = movementRoutes(item, sheet);
             for (const m of item.movements ?? []) add(m.input, m.output, paths.get(m.id));
           }
         }
@@ -3115,7 +3271,7 @@
         const targets = [];
         for (const item of sheet.intersections ?? []) {
           reconcile(sheet, item, solved);
-          const key=JSON.stringify([sheet.inchesPerPixel,app.traffic.reversed,item]),cached=lineTargetCache.get(item);
+          const key=JSON.stringify([sheet.inchesPerPixel,app.traffic.reversed,item,extraPavement(sheet,item)]),cached=lineTargetCache.get(item);
           if(cached?.key===key){targets.push(...cached.targets);continue;}
           const start=targets.length;
           for (const median of item.medians ?? []) targets.push(islandLine(sheet,item,median));
@@ -3137,7 +3293,7 @@
             lineTargetCache.set(item,{key,targets:targets.slice(start)});
             continue;
           }
-          const paths = movementRoutes(item);
+          const paths = movementRoutes(item, sheet);
           for (const m of item.movements) {
             const route = paths.get(m.id),
               a = item.approaches.find((x) => x.id === m.from),
