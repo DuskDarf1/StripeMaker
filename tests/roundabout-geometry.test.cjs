@@ -2071,3 +2071,25 @@ test('close approach yield line eases into the splitter instead of cutting diago
   assert.ok(lineDistance(points[0], L.entryCurb) < 0.02);
   assert.ok(lineDistance(points.at(-1), L.line(s => L.entryOff(0, s), 0, L.entryLeft.sp)) < 0.02);
 });
+
+// A user's west approach with side-specific mouth/connection edits: the
+// divided splitter island must reach the pavement outline's straight mouth
+// edge (where a median drawn up to the mouth ends), not stop at each side's
+// rotated station 0 and leave an asphalt wedge.
+test('divided splitter islands reach the mouth edge despite side-specific mouth edits', () => {
+  const x = R.normalize(JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/roundabout-mouth-island.json'), 'utf8')));
+  const outline = R.outline(x);
+  const segments = outline.map((p, i) => [p, outline[(i + 1) % outline.length]]);
+  const lineOffset = (p, [a, b]) => { const d = G.unit(G.sub(b, a)); return Math.abs(G.dot(G.sub(p, a), { x: -d.y, y: d.x })); };
+  let checked = 0;
+  for (const a of x.approaches) {
+    const island = R.surfaces(x).find(s => s.kind === 'splitter' && s.approach === a.id);
+    if (!island?.open) continue;
+    const corners = [island.points[0], island.points.at(-1)], mid = G.mul(G.add(...corners), 0.5);
+    // The mouth edge: the outline segment nearest the island's open end.
+    const mouth = segments.reduce((best, s) => lineDistance(mid, s) < lineDistance(mid, best) ? s : best);
+    for (const p of corners) assert.ok(lineOffset(p, mouth) <= 0.3, `approach ${x.approaches.indexOf(a) + 1}: island mouth corner ${lineOffset(p, mouth).toFixed(3)} ft from the mouth edge`);
+    checked++;
+  }
+  assert.ok(checked >= 4);
+});

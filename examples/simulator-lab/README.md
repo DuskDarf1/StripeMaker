@@ -945,3 +945,136 @@ mutated in its points/lengths (replace the path instead); bounds depend only on
 path, path distance, travel, ppf and fallback lane width. Remaining hot spots at
 200 cars: `leader` connector projections, forecast bounds over 8 s of path
 knots, and new-path `conflicts` after reroutes.
+
+## Hand-built Dordrecht roundabouts and local YIELD crossings
+
+`tests/simulator-dordrecht-yields.browser.cjs` uses geometry/settings only from
+`Dordrecht (13).json`: 110 roads, 106 joints, no intersection objects, and 21
+YIELD actions, including transformed markings. Six saved entrances keep their
+original route shares, default 12 vehicles/minute demand, and temperature 40.
+The simulator fixes retain this layout; there is no conversion to native
+roundabouts or alteration of the plan's controls.
+
+Run with the usual `PLAYWRIGHT_MODULE` and `CHROME_PATH` variables. `SECONDS`
+(default 600), `SEED` (default 7), `BROWSER=webkit`, `WEBKIT_PATH`,
+`STRIPEMAKER_URL` and `REPORT` are supported. Stuck recovery is disabled. The
+report records completed trips per entrance, departures and distance traveled in the last 120 seconds,
+sampled body overlaps, backwards paths, waiting vehicles and their blockers.
+Long waits behind genuinely conflicting traffic are recorded separately from
+permanent collision/free-road stalls. Every entrance must complete trips and keep moving in the final 120 seconds;
+long congested routes may progress without finishing a trip in that window.
+
+The original seed-7 six-minute reproduction completed only one trip from road 1
+and ten from road 67; 28 vehicles remained stopped, the longest for 337 seconds,
+with 18,910 emergency collision interventions. Reports are development-machine
+regression evidence, not capacity estimates or calibrated driver behavior.
+
+Controls on receiving roads and long-past unrelated feeders must not determine a
+merge's priority. Keep commitment until the rear clears and retain an already
+accepted road merge through a temporary downstream hold. Forecast real queues
+and curve/zone-limited receiving speeds rather than accelerating through stopped
+leaders or extrapolating an entire future circulation route. A car never yields
+back to its own following chain.
+
+Standalone painted controls also protect actual same-level crossings before a
+lane join. Local crossing geometry comes from the first continuous conflict group on
+the immutable legal routes, with up to six body lengths of search after a line
+and a two-body-length fallback when no group is found. Overlapping YIELD
+windows share one permission so switching between nearby lines cannot erase
+an accepted gap. Gap timing uses the
+existing personal acceleration, following and curvature forecasts; later traffic
+holds with its body clear until an accepted crossing clears. These are numerical
+geometry/admission policies, not measured critical-gap parameters. Shared branch
+metadata supports following until overlapping branches separate, without
+overwriting actual merge admission; matching branches use their actual body
+widths, while unrelated lane matching keeps the quarter-lane tolerance. That
+shared feeding-lane identity is independent of intersection/merge tags and is
+reconstructed for routes starting partway along a receiving branch. Following
+uses the turning body's projected width. Lane-change admission also projects
+other branches' bodies into the target corridor, including adjacent lanes of a
+receiving road; nominal road IDs cannot hide physically occupied space. A distant
+hold for another crossing must not cancel admission at the current clear yield;
+otherwise the car can pass its line without retaining permission to clear.
+The local crossing admission decision is refreshed each physics step using the
+actual queues and crossing geometry. The periodic threat forecast must stop
+when the local crossing clears, without parking a ghost body at its endpoint.
+
+Lane-change shortening must resume at its own maneuver endpoint. Coincident
+next-road points have a different station origin: taking their station can
+create a backwards bridge and a zero-speed curvature cusp. The browser test
+rejects backwards road stations on every new runtime path. Shortening active
+steering rechecks target-lane safety and sweeps the proposed turning body
+against overlapping branches: permission for the original curve does not
+authorize a new curve through another branch's body. Focused control,
+clearance, queue and branch tests live in `simulator-controls.test.cjs` and
+`simulator-routing.test.cjs`.
+
+Verification uses the original demand with recovery disabled. A run must have
+zero sampled body overlaps, zero backwards paths, no final stationary dependency
+cycles and no collision/free-road lockups. Completed trips, recent distance and
+longest waits are recorded separately: progressing on a long congested route
+is different from being permanently stopped at a line. The simulator unit suite
+has 240 passing tests. Native-roundabout exit regression also passes seeds 123,
+42 and 7 for 180 seconds each (58, 55 and 63 completed trips; zero overlaps,
+interventions or stuck vehicles). This fixture is not a capacity or calibration
+claim.
+
+Final Chromium replays, 600 simulated seconds each, recovery disabled:
+
+| Seed | Completed trips | Longest queued wait | Overlaps | Collision interventions | Watchdog removals |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 7 | 383 | 150 s | 0 | 0 | 0 |
+| 23 | 406 | 219 s | 0 | 0 | 0 |
+
+Both runs completed trips from every entrance in the final 120 seconds, had no
+backwards runtime paths or JavaScript errors, and passed the final stationary
+cycle and collision/free-road lockup assertions. Keep the recent-distance check
+as well: a vehicle moving through a long congested route has not necessarily
+finished a trip inside that reporting window.
+
+## William Few Pkwy at Chamblin Rd (gores, STOP bars, stale routes, weaving)
+
+`tests/simulator-william-few.browser.cjs` uses geometry, controls and demand
+only from `William Few Pkwy at Chamblin Rd Alternate 1 (1).json` (aerial and
+sign artwork stripped): one actuated signal, one STOP-controlled intersection,
+six spawns, temperature 70. Same variables as the Dordrecht test (`SECONDS`
+default 600, `SEED` default 7, `REPORT`); stuck recovery disabled.
+
+Problems found in the saved sheet and their fixes:
+- White painted medians and channelizing lines cover the middle lane of both
+  signal approaches (roads 1 and 2). Cars wove 0→1→2 through the gore and
+  locked; the watchdog skips signal approaches, so they stayed stuck. Lane
+  changes now respect channelizing/double solid white lines and medians.
+- A STOP bar across the north approach mouth (intersection lane) and one on
+  road 42 lane 0 reached at the end of lane changes never attached; cars drove
+  through. Attachment now uses the paint's depth.
+- A turner waiting inside the STOP intersection was admitted against, and a
+  waiting turner crept into a committed car's path (mutual collision locks).
+- A committed lane change held at progress 0 later steered into a car that
+  had arrived alongside (weave lock on the 105-ft road 42).
+- Four routes named exit roads later drawn on (25→11, 25→44, 27→44, 47→46);
+  they were silently dropped (about 30% of road 47's demand).
+- Entrance lane shares and route shares were combined independently, so half
+  of road 47's arrivals needed 1–2 changes within 173 ft. Arrivals are now
+  paired by `laneAssignment` (shares preserved, cost = approach changes²),
+  only before ordinary intersections. Applying it at roundabout entries
+  exposed an existing ring-exit lock in `simulator-two-lane-yield` (seed 123,
+  source 5:0, two circulating cars from one entry lane blocking each other as
+  the first exits), so roundabout entries keep the per-lane split; that lock
+  remains to be investigated separately.
+
+Baseline (seed 7, 300 s): 29 stalls, 64 body overlaps, the east entrance
+stopped completing trips. Final (600 s, seeds 7/5/23/11/3): 0 overlaps and
+no lane changes across the gores in every seed. Seeds 7, 11 and 23 end with
+no stuck car (longest stops are signal waits, or seed 23's minor-road STOP
+left turn yielding to continuous major traffic and the major left-turn queue:
+legal priority under heavy demand). Seeds 5 and 3 still show a rare road-42
+lock: a crawling 1→0 lane change at the start of road 42 pivots its body
+about its center and touches a car in an adjacent lane (seed 5: the opposing
+road 44, across the double yellow). Both collision guards then hold. Normal
+playback's 30-second recovery removes it; fixing it needs rear-axle-like body
+kinematics during low-speed lane changes. Remaining user-data issues: the road 12 spawn
+is not a free entrance; road 47 lane 0 gets 13.5% of arrivals while ~33%
+turn left from it; STOP controls on the major left-turn lanes (roads 39/42
+lane 0); signal phases 1 and 3 on max recall (about 120 s of red for phase 2).
+Development-machine regression evidence, not capacity estimates.

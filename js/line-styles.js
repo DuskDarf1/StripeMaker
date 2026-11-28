@@ -39,6 +39,7 @@
     // reversible lanes, at 711-001's 6"-4"-6" and 10'-30'.
     { id: 'doubleSkip', name: 'Double skip lines', note: 'Reversible lane', source: 'MUTCD 3B.04',
       stripes: [{ offset: -DOUBLE, width: 6, dash: SKIP }, { offset: DOUBLE, width: 6, dash: SKIP }], colors: ['yellow'] },
+    { id: 'custom', name: 'Custom marking', note: 'Repeating image', stripes: [], colors: [] },
     { id: 'none', name: 'No line', note: 'Remove the line here', stripes: [], colors: [] },
   ];
   const byId = new Map(styles.map(s => [s.id, s]));

@@ -18,16 +18,16 @@
   <script src="js/marking-trim.js"></script>
   <script src="js/line-styles.js"></script>
   <script src="js/item-transform.js"></script>
-  <script src="js/longitudinal.js"></script>
+  <script src="js/longitudinal.js?v=default-lines-1"></script>
   <script src="js/curve-links.js"></script>
   <script src="js/circular-arc.js?v=curved-host-arc-joins-1"></script>
   <script src="js/clothoid.js"></script>
-  <script src="js/elements.js?v=left-hand-road-drawing-1"></script>
+  <script src="js/elements.js?v=sidewalks-3"></script>
   <script src="js/levels.js"></script>
   <script src="js/simulator-lane-changes.js"></script>
   <script src="js/simulator-routing.js"></script>
-  <script src="js/simulator-signals.js"></script>
-  <script src="js/simulator-controls.js"></script>
+  <script src="js/simulator-signals.js?v=road-signals-1"></script>
+  <script src="js/simulator-controls.js?v=road-signals-1"></script>
   <script src="js/simulator-zones.js"></script>
   <script src="js/simulator-curves.js"></script>
   <script src="js/simulator-gaps.js"></script>
@@ -36,15 +36,15 @@
   <script src="js/simulator-vehicles.js"></script>
   <script src="js/simulator-volumes.js"></script>
   <script src="js/simulator-density.js"></script>
-  <script src="js/simulator.js"></script>
+  <script src="js/simulator.js?v=road-signals-1"></script>
   <script src="js/signal-assets/dimensions.js"></script>
   <script src="js/signal-assets/signal-model.js"></script>
   <script src="js/signal-assets/signal-renderer.js"></script>
   <script src="js/signal-head-editor.js"></script>
-  <script src="js/signal-editor.js"></script>
-  <script src="js/intersection-geometry.js"></script>
-  <script src="js/roundabout-geometry.js"></script>
-  <script src="js/intersections.js?v=approach-selection-1"></script>
+  <script src="js/signal-editor.js?v=road-signals-1"></script>
+  <script src="js/intersection-geometry.js?v=median-padding-1"></script>
+  <script src="js/roundabout-geometry.js?v=mouth-island-1"></script>
+  <script src="js/intersections.js?v=sidewalks-3"></script>
   <script src="js/sign-designs.js?v=state-guide-2"></script>
   <script src="js/sign-layout.js?v=assembly-cells-1"></script>
   <script src="fonts/osifont-outlines.js"></script>
@@ -55,17 +55,20 @@
   <script src="assets/markings/font.js"></script>
   <script src="assets/markings/cfx.js"></script>
   <script src="assets/markings/bike.js"></script>
-  <script src="js/marking-catalog.js"></script>
-  <script src="js/markings.js?v=picker-favorites-1"></script>
+  <script src="assets/markings/ohio.js?v=fishhook-3"></script>
+  <script src="assets/markings/caltrans.js?v=fishhook-4"></script>
+  <script src="js/marking-catalog.js?v=fishhook-4"></script>
+  <script src="js/markings.js?v=sidewalks-1"></script>
   <script src="js/surfaces.js"></script>
   <script src="js/download.js?v=gore-road-clips-1"></script>
-  <script src="js/project-json.js?v=tangent-arc-joins-1"></script>
-  <script src="js/selection.js"></script>
+  <script src="js/project-json.js?v=sidewalks-1"></script>
+  <script src="js/selection.js?v=default-lines-1"></script>
   <script src="js/main.js"></script>
   <script src="js/action-instructions.js"></script>
+  <script src="js/help.js"></script>
   <link href="css/page.css" rel="stylesheet" />
   <link href="css/form.css" rel="stylesheet" />
-  <link href="css/menus.css?v=pavement-darkness-1" rel="stylesheet" />
+  <link href="css/menus.css?v=sidewalks-1" rel="stylesheet" />
   <link href="css/signs.css" rel="stylesheet" />
   <link href="css/signals.css" rel="stylesheet" />
   <link href="css/markings.css" rel="stylesheet" />
@@ -96,19 +99,25 @@
       <div class="editorContent">
         <div class="fieldRow elementAddRow">
           <label for="elementToAdd">Add</label>
-          <select id="elementToAdd"><option value="road">Road</option><option value="median">Median</option><option value="bike">Standalone bike lane</option><option value="track">Standalone two-way bike track</option><option value="roadBike">Bike lane on selected road</option><option value="roadTrack">Two-way track on selected road</option><option value="match">Match line</option></select>
+          <select id="elementToAdd"><option value="road">Road</option><option value="median">Median</option><option value="pavement">External/extra pavement</option><option value="sidewalk">Sidewalk</option><option value="bike">Standalone bike lane</option><option value="track">Standalone two-way bike track</option><option value="roadBike">Bike lane on selected road</option><option value="roadTrack">Two-way track on selected road</option><option value="match">Match line</option></select>
           <button type="button" id="addElement" aria-label="Add selected element" title="Add selected element"><span class="material-symbols-outlined" aria-hidden="true">add</span></button>
         </div>
         <div hidden>
           <button type="button" id="addRoad" aria-pressed="false">Add Road</button>
           <button type="button" id="addMedian" aria-pressed="false">Add Median</button>
+          <button type="button" id="addPavement" aria-pressed="false">Add External/Extra Pavement</button>
+          <button type="button" id="addSidewalk" aria-pressed="false">Add Sidewalk</button>
           <button type="button" id="openMatchLines">Match Lines</button>
         </div>
         <div hidden><button type="button" id="addStandaloneBikeLane" aria-pressed="false">Add Standalone Bike Lane</button></div>
         <div class="headActions"><button type="button" id="deleteRoad" disabled>Delete</button></div>
-        <div id="standaloneBikeTypeRow" class="fieldRow" hidden><label for="standaloneBikeType">Standalone bike lane</label><select id="standaloneBikeType"><option value="bike">One-way bike lane</option><option value="twoWayBike">Two-way bike track</option></select></div>
+        <div id="standaloneBikeTypeRow" class="fieldRow roadOnly" hidden><label for="standaloneBikeType">Standalone bike lane</label><select id="standaloneBikeType"><option value="bike">One-way bike lane</option><option value="twoWayBike">Two-way bike track</option></select></div>
         <p id="elementsHint" class="elementsHint" aria-live="polite"></p>
-        <div id="bikeSetup" hidden>
+        <div id="sidewalkFields" hidden>
+          <div class="fieldRow"><label for="sidewalkType">Type</label><select id="sidewalkType"><option value="sidewalk">Sidewalk</option><option value="path">Shared use path</option></select></div>
+          <div class="fieldRow"><label for="sidewalkWidth">Width (ft)</label><input id="sidewalkWidth" type="number" min="4" max="20" step="0.5" value="6" /></div>
+        </div>
+        <div id="bikeSetup" hidden class="roadOnly">
           <h3>Bike lane conflicts</h3>
           <div id="bikeSetupLaneRow" class="fieldRow"><label for="bikeSetupLane">Bike lane</label><select id="bikeSetupLane"></select></div>
           <div id="bikeConflictRow" class="fieldRow"><label for="bikeConflict">Situation</label><select id="bikeConflict" aria-describedby="bikeConflictHelp bikeConflictStatus"><option value="auto">Automatic</option><option value="drop">Lane drops to right turn</option><option value="separate">Right-turn lane added</option><option value="freeflow">Free-flow ramp crossing</option><option value="channelized">Curbed turn crossing</option></select></div>
@@ -123,22 +132,34 @@
           <p id="bikeConflictStatus" class="elementsHint" role="status"></p>
           <hr />
         </div>
-        <div class="fieldRow">
+        <div class="fieldRow roadOnly">
           <label for="roadLanes">Lanes</label>
           <input id="roadLanes" type="number" min="1" max="999" step="1" value="1" />
         </div>
-        <div class="fieldRow">
+        <div class="fieldRow roadOnly">
           <label for="roadOpposite">Opposite lanes</label>
           <input id="roadOpposite" type="number" min="0" max="999" step="1" value="0" aria-describedby="oppositeHint" />
         </div>
-        <p id="oppositeHint" class="fieldHint">0 = one-way</p>
-        <div id="medianRow" class="fieldRow" hidden>
+        <p id="oppositeHint" class="fieldHint roadOnly">0 = one-way</p>
+        <div id="medianRow" class="fieldRow roadOnly" hidden>
           <label for="roadMedian">Median (ft)</label>
           <input id="roadMedian" type="number" min="0" max="200" step="1" value="0" />
         </div>
-        <div class="fieldRow">
+        <div class="fieldRow roadOnly">
           <label for="roadLaneWidth">Lane width (ft)</label>
           <input id="roadLaneWidth" type="number" min="8" max="50" step="0.5" value="12" />
+        </div>
+        <div class="fieldRow roadOnly">
+          <label for="roadShoulderLeft">Left shoulder (ft)</label>
+          <input id="roadShoulderLeft" type="number" min="0" max="30" step="0.5" value="0" />
+        </div>
+        <div class="fieldRow roadOnly">
+          <label for="roadShoulderRight">Right shoulder (ft)</label>
+          <input id="roadShoulderRight" type="number" min="0" max="30" step="0.5" value="0" />
+        </div>
+        <div id="roadShoulderSurfaceRow" class="fieldRow roadOnly" hidden>
+          <label for="roadShoulderSurface">Shoulder surface</label>
+          <select id="roadShoulderSurface"><option value="asphalt">Asphalt (lighter)</option><option value="concrete">Concrete</option></select>
         </div>
         <div id="roadCurveFields" hidden>
           <div class="fieldRow"><label for="roadCurveType">Curve</label><select id="roadCurveType"><option value="freeform">Freeform</option><option value="arc">Circular arc</option><option value="clothoid">Clothoid</option></select></div>
@@ -150,11 +171,11 @@
             <p class="fieldHint">Drag the curve handle to change the bend. Positive angles turn right; negative angles turn left. Circular arcs also have a radius handle at the circle center; 360° closes a loop. Clothoids change curvature gradually.</p>
           </div>
         </div>
-        <div class="fieldRow">
+        <div class="fieldRow roadOnly">
           <label for="autoTapers">Auto tapers</label>
           <input id="autoTapers" type="checkbox" aria-describedby="autoTapersHint" />
         </div>
-        <p id="autoTapersHint" class="fieldHint">Taper lanes that start or end at a join</p>
+        <p id="autoTapersHint" class="fieldHint roadOnly">Taper lanes that start or end at a join</p>
         <div class="fieldRow">
           <label for="independentCurves">Curve joined ends independently</label>
           <input id="independentCurves" type="checkbox" aria-describedby="independentCurvesHint" />
@@ -167,19 +188,19 @@
           <div id="keepSymmetricRow" class="fieldRow"><label for="keepSymmetric">Keep symmetric</label><input id="keepSymmetric" type="checkbox" checked /></div>
           <div class="headActions"><button id="applyCurveMirror" type="button" hidden>Apply Mirror</button><button id="editCurveAxis" type="button" hidden>Edit Symmetry Line…</button><button id="unlinkCurve" type="button" hidden>Unlink Curves</button><button id="cancelCurveLink" type="button" hidden>Cancel</button></div>
         </div>
-        <div id="splitRow" class="headActions" hidden>
+        <div id="splitRow" class="headActions roadOnly" hidden>
           <button type="button" id="splitRoad">Split into One-Way Roads</button>
         </div>
-        <div class="headActions bikeActions">
+        <div class="headActions bikeActions roadOnly">
           <button type="button" id="addBikeLane" hidden disabled>Add Bike Lane</button>
           <button type="button" id="addBikeTrack" hidden disabled>Add Two-Way Track</button>
           <label class="bikeBuffered" title="Toggle the buffer on the selected road's bike lanes."><input id="bufferedBike" type="checkbox" checked /> Buffered</label>
         </div>
-        <div class="fieldRow"><label for="keepWidthAtJoins">Keep lanes wide through turns</label><input id="keepWidthAtJoins" type="checkbox" aria-describedby="keepWidthAtJoinsHint" /></div>
-        <p id="keepWidthAtJoinsHint" class="fieldHint">Keep the full driveway width through the curve, right up to the main road’s edge.</p>
-        <div class="fieldRow"><label for="perLaneWidths">Per Lane widths</label><input id="perLaneWidths" type="checkbox" /></div>
-        <p id="perLaneWidthsHint" class="fieldHint" hidden>Select a lane node to adjust its widths.</p>
-        <div id="laneFields" hidden>
+        <div class="fieldRow roadOnly"><label for="keepWidthAtJoins">Keep lanes wide through turns</label><input id="keepWidthAtJoins" type="checkbox" aria-describedby="keepWidthAtJoinsHint" /></div>
+        <p id="keepWidthAtJoinsHint" class="fieldHint roadOnly">Keep the full driveway width through the curve, right up to the main road’s edge.</p>
+        <div class="fieldRow roadOnly"><label for="perLaneWidths">Per Lane widths</label><input id="perLaneWidths" type="checkbox" /></div>
+        <p id="perLaneWidthsHint" class="fieldHint roadOnly" hidden>Select a lane node to adjust its widths.</p>
+        <div id="laneFields" hidden class="roadOnly">
           <hr />
           <h3 id="laneTitle">Lane</h3>
           <div class="fieldRow">
@@ -232,6 +253,9 @@
               <input id="goreSpacingValue" type="number" min="10" max="40" step="5" value="20" aria-label="Stripe spacing in feet" />
             </div>
           </div>
+          <div id="goreWhitePatternRow" hidden><div class="fieldRow whitePatternRow"><label for="goreWhitePattern">White stripes</label><select id="goreWhitePattern"><option value="chevron">Chevrons</option><option value="diagonal">One direction (diagonals)</option></select></div>
+            <div class="fieldRow"><label for="goreLean">Stripe direction</label><select id="goreLean"><option value="right">╱ Lean right</option><option value="left">╲ Lean left</option></select></div>
+          </div>
           <div class="headActions">
             <button type="button" id="removeGore">Remove Marking</button>
           </div>
@@ -245,6 +269,7 @@
               <option value="grass">Grass</option>
               <option value="concrete">Concrete (raised, curbed)</option>
               <option value="painted">Painted</option>
+              <option value="pavement">External/extra pavement (drivable)</option>
             </select>
           </div>
           <div id="paintedFields">
@@ -272,6 +297,18 @@
               </div>
             </div>
           </div>
+          <div id="medianPaddingFields">
+            <div class="fieldRow">
+              <label for="medianPadding">Padding (ft)</label>
+              <input id="medianPadding" type="number" min="0" max="50" step="0.5" value="0" />
+            </div>
+            <div class="fieldRow">
+              <label for="medianPaddingPaint">Mark padding</label>
+              <input id="medianPaddingPaint" type="checkbox" />
+            </div>
+          </div>
+          <div id="medianWhitePatternRow" hidden><div class="fieldRow whitePatternRow"><label for="medianWhitePattern">White stripes</label><select id="medianWhitePattern"><option value="chevron">Chevrons</option><option value="diagonal">One direction (diagonals)</option></select></div></div>
+          <div id="medianNoses"></div>
           <p id="medianState" class="elementsHint"></p>
         </div>
       </div>
@@ -306,13 +343,14 @@
         <!-- SignalMaker's Templates tabs (headChoiceButtons role="tablist"). -->
         <div class="headChoiceButtons" role="tablist" aria-label="Marking direction"><button type="button" id="markingsLongitudinalTab" role="tab" aria-controls="markingsLongitudinal" aria-selected="false" tabindex="-1">Longitudinal</button><button type="button" id="markingsLateralTab" role="tab" aria-controls="markingsLateral" aria-selected="true" class="selected">Lateral</button></div>
         <div id="markingsLongitudinal" role="tabpanel" aria-labelledby="markingsLongitudinalTab" hidden>
-          <div class="headActions"><button type="button" id="chooseLine">Choose Marking</button><button type="button" id="deleteLine" disabled>Delete</button></div>
+          <div class="headActions"><button type="button" id="chooseLine">Choose Marking</button><button type="button" id="deleteLine" disabled>Delete</button><button type="button" id="restoreLine" hidden>Restore Default</button></div>
           <div id="lineCurrent" class="markingCurrent"><img id="linePreview" alt="" /><p id="lineName"></p></div>
           <p id="lineStatus" class="elementsHint" role="status"></p>
           <div id="lineColorRow" class="fieldRow"><label for="lineColor">Color</label><select id="lineColor"></select></div>
           <div id="lineWidthRow" class="fieldRow" hidden><label for="lineWidth">Width</label><select id="lineWidth"><option value="8">8 in</option><option value="12">12 in</option><option value="18">18 in</option></select></div>
           <div id="lineSideRow" class="fieldRow" hidden><label for="lineSide">Solid line</label><select id="lineSide"><option value="left">On the left</option><option value="right">On the right</option></select></div>
           <div class="fieldRow"><label for="lineContrast">High contrast</label><input id="lineContrast" type="checkbox" aria-describedby="lineContrastHint" /></div>
+          <div id="customLineFields" hidden><div class="headActions"><button id="uploadCustomLine" type="button">Upload Image</button></div><input id="customLineFile" type="file" accept="image/*,.svg" aria-label="Upload custom longitudinal marking image" hidden /><div id="customLineImageFields" hidden><p id="customLineImageName" class="fieldHint"></p><div class="fieldRow"><label for="customLineImageWidth">Width (in)</label><input id="customLineImageWidth" type="number" min="0.1" max="1200" step="0.1" value="6" /></div><div class="fieldRow"><label for="customLineImageLength">Image length (ft)</label><input id="customLineImageLength" type="number" min="0.1" max="1000" step="0.1" value="10" /></div><div class="fieldRow"><label for="customLineLoop">Loop every (ft)</label><input id="customLineLoop" type="number" min="0.1" max="1000" step="0.1" value="10" /></div><p class="fieldHint">The top of the image is the start. At the loop point it starts again; a point past the image leaves a gap.</p></div><img id="customLinePreview" alt="Preview of custom lane line" /></div>
           <p id="lineContrastHint" class="fieldHint"></p>
           <p class="signInstructions">Lines through an intersection follow its movements: draw them in the intersection first, then mark their edges (shown dashed here).</p>
         </div>
@@ -320,6 +358,14 @@
           <div class="headActions"><button type="button" id="chooseMarking">Choose Marking</button><button type="button" id="deleteMarking" disabled>Delete</button></div>
           <div id="markingCurrent"><img id="markingPreview" alt="" /><p id="markingName"></p></div>
           <p id="markingStatus" class="elementsHint" role="status"></p>
+          <div id="customImageFields" hidden>
+            <div class="headActions"><button id="uploadCustomMarking" type="button">Upload Image</button></div>
+            <p id="customImageName" class="fieldHint"></p>
+            <div class="fieldRow"><label for="customImageWidth">Width (ft)</label><input id="customImageWidth" type="number" min="0.1" max="1000" step="0.1" value="8" /></div>
+            <div class="fieldRow"><label for="customImageLength">Length (ft)</label><input id="customImageLength" type="number" min="0.1" max="1000" step="0.1" value="8" /></div>
+            <div class="fieldRow"><label for="customImageOffset">Sideways offset (ft)</label><input id="customImageOffset" type="number" min="-1000" max="1000" step="0.1" value="0" /></div>
+          </div>
+          <input id="customMarkingFile" type="file" accept="image/*,.svg" aria-label="Upload custom marking image" hidden />
           <div id="markingWordFields" hidden>
             <div class="fieldRow"><label for="markingText">Message</label><textarea id="markingText" rows="3" spellcheck="false" autocapitalize="characters" placeholder="Type a message" aria-describedby="markingTextHint"></textarea></div>
             <p id="markingTextHint" class="fieldHint">Enter starts a new line. The first line is nearest the driver.</p>
@@ -336,7 +382,12 @@
             <div class="fieldRow"><label for="markingSize">Size</label><select id="markingSize"><option value="limited">Large</option><option value="arterial">Small</option></select></div>
           </div>
           <div id="markingSpeedFields" class="fieldRow" hidden><label for="markingSpeed">Speed limit</label><select id="markingSpeed"><option value="fast">45 mph or greater</option><option value="slow">Less than 45 mph</option></select></div>
+          <div id="markingCrosswalkColorRow" class="fieldRow" hidden><label for="markingCrosswalkColor">Color</label><select id="markingCrosswalkColor"><option value="white">White</option><option value="yellow">Yellow</option></select></div>
           <div id="markingEnhancedRow" class="fieldRow" hidden><label for="markingEnhanced">Enhanced crosswalk</label><input id="markingEnhanced" type="checkbox" /></div>
+          <div id="markingTransverseRow" class="fieldRow" hidden><label for="markingTransverse">Transverse lines</label><input id="markingTransverse" type="checkbox" checked /></div>
+          <div id="markingBarStyleRow" class="fieldRow" hidden><label for="markingBarStyle">Bars</label><select id="markingBarStyle"><option value="single">Single bars</option><option value="pair">Bar pairs</option></select></div>
+          <div id="markingEvenBarsRow" class="fieldRow" hidden><label for="markingEvenBars">Evenly spaced bars</label><input id="markingEvenBars" type="checkbox" /></div>
+          <div id="markingBarSpacingRow" class="fieldRow" hidden><label for="markingBarSpacing">Center spacing (ft)</label><div class="dimensionInputs"><input id="markingBarSpacing" type="range" min="0.5" max="30" step="0.5" value="6" /><input id="markingBarSpacingValue" type="number" min="0.5" max="30" step="0.5" value="6" aria-label="Bar or pair center spacing in feet" /></div></div>
           <div id="markingForceBarsRow" class="fieldRow" hidden><label for="markingForceBars">Force bars</label><input id="markingForceBars" type="checkbox" /></div>
           <div id="markingBarAngleRow" class="fieldRow" hidden><label for="markingBarAngle">Angle (°)</label><div class="dimensionInputs"><input id="markingBarAngle" type="range" min="-90" max="90" step="1" value="0" title="0° is perpendicular to the crossing" /><input id="markingBarAngleValue" type="number" min="-90" max="90" step="1" value="0" aria-label="Crosswalk bar angle in degrees" title="0° is perpendicular to the crossing" /></div></div>
           <div id="markingAestheticToggleRow" class="fieldRow" hidden><label for="markingAesthetic">Aesthetic treatment</label><input id="markingAesthetic" type="checkbox" /></div>
@@ -364,6 +415,7 @@
             </div>
           </div>
           <div id="markingDotRow" class="fieldRow" hidden><label for="markingDot">Roundabout dot</label><input id="markingDot" type="checkbox" /></div>
+          <div id="markingFishhookRow" class="fieldRow" hidden><label for="markingFishhook">Fish-hook arrow</label><input id="markingFishhook" type="checkbox" /></div>
           <div id="markingLineFields" hidden>
             <div class="fieldRow"><label for="markingAllLanes">Extend across all lanes</label><input id="markingAllLanes" type="checkbox" aria-describedby="markingAllLanesHint" /></div>
             <p id="markingAllLanesHint" class="fieldHint">Or hold Shift while placing. Skips bike lanes.</p>
@@ -472,10 +524,11 @@
         </div>
         <div class="headActions"><button type="button" id="addTrafficSignal" aria-pressed="false">Add Traffic Signal</button></div>
         <div id="signalEditorFields" hidden></div>
-        <div class="headActions"><button type="button" id="addStopControl" aria-pressed="false">Add STOP control</button><button type="button" id="addYieldControl" aria-pressed="false">Add YIELD control</button></div>
+        <div class="headActions"><button type="button" id="addStopControl" aria-pressed="false">Add STOP control</button><button type="button" id="addYieldControl" aria-pressed="false">Add YIELD control</button><button type="button" id="addSignalControl" aria-pressed="false">Add Signal control</button></div>
         <div id="simulatorControlFields" hidden>
           <h3 id="simulatorControlTitle">STOP control</h3>
           <div class="fieldRow"><label for="simulatorControlIntersection">Intersection</label><select id="simulatorControlIntersection" aria-describedby="simulatorControlHint"><option value="">Not linked</option></select></div>
+          <div id="simulatorSignalControlFields" hidden></div>
           <p id="simulatorControlHint" class="fieldHint">Choose a nearby intersection to link this control.</p>
           <div class="headActions"><button type="button" id="removeSimulatorControl">Remove Control</button></div>
         </div>
@@ -515,8 +568,9 @@
           <p id="bridgeLength" class="elementsHint"></p>
           <div class="fieldRow">
             <label for="bridgeLevel">Level</label>
-            <input id="bridgeLevel" type="number" min="2" max="10" step="1" value="2" />
+            <input id="bridgeLevel" type="number" min="-1" max="10" step="1" value="2" aria-describedby="bridgeLevelHint" />
           </div>
+          <p id="bridgeLevelHint" class="fieldHint">Level -1 is a tunnel: the road is drawn as usual with its markings slightly darker.</p>
           <div class="fieldRow">
             <label for="bridgeSkew">Skew (°)</label>
             <div class="dimensionInputs">
@@ -788,6 +842,9 @@
         <span class="material-symbols-outlined" aria-hidden="true">delete</span>
       </button>
     </div>
+    <button type="button" id="helpButton" class="configOption" aria-label="Help (opens in a new window)" title="Help">
+      <span class="material-symbols-outlined" aria-hidden="true">help</span>
+    </button>
   </nav>
   <!-- SignalMaker / SignMaker v2.2 searchable icon selector (GPL-3.0). -->
   <dialog id="signPicker" aria-labelledby="signPickerTitle">

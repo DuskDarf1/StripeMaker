@@ -11,11 +11,11 @@
   function sameTurns(points,movements) {
     const turns=[];let previous=null;
     for(const p of points){
-      if(!p.junction||p.junction.roadMerge){previous=null;continue;}
+      if(!p.junction||p.junction.roadMerge||p.junction.roadSplit){previous=null;continue;}
       const key=JSON.stringify([p.intersection,p.junction.entry,p.junction.exit]);
       if(key!==previous)turns.push(key);previous=key;
     }
-    movements=movements.filter(m=>!m.junction?.roadMerge);
+    movements=movements.filter(m=>!m.junction?.roadMerge&&!m.junction?.roadSplit);
     return turns.length===movements.length&&turns.every((key,i)=>key===JSON.stringify([movements[i].intersection,movements[i].junction?.entry,movements[i].junction?.exit]));
   }
   class Queue {
@@ -117,16 +117,34 @@
     const incoming=new Map(),directed=roads.connections.map(c=>reversed?{from:c.to,to:c.from}:c);
     for(const c of directed){const key=laneKey(c.to);if(!incoming.has(key))incoming.set(key,new Set());incoming.get(key).add(c.from.road);}
     const mergeJoints=new Set([...incoming].filter(([,from])=>from.size>1).map(([key])=>sheet.roads.find(r=>r.id===lanes.get(key)?.road)?.ends[startEnd].joint));
+    // Two branches can share the same incoming lane before their pavement
+    // separates. Give that overlap a shared stream identity too, so following
+    // observes the branch ahead rather than waiting for the hard body guard.
+    const outgoing=new Map();
+    for(const c of directed){const key=laneKey(c.from);if(!outgoing.has(key))outgoing.set(key,new Set());outgoing.get(key).add(laneKey(c.to));}
+    const splitJoints=new Set([...outgoing].filter(([,to])=>to.size>1).map(([key])=>sheet.roads.find(r=>r.id===lanes.get(key)?.road)?.ends[exitEnd].joint));
+    // Following identity belongs to the shared feeding lane independently
+    // of merge envelopes, which can overlap or replace the split envelope.
+    // Include every receiving-road lane: a turning body can straddle its
+    // neighbor before the branches separate. Replans retain the same identity.
+    const branchLanes=new Map();
+    for(const [input,outputs] of outgoing)if(outputs.size>1)for(const output of outputs){
+      const road=lanes.get(output)?.road;
+      for(const lane of lanes.values())if(lane.road===road){
+        const key=laneKey(lane);if(!branchLanes.has(key))branchLanes.set(key,[]);
+        if(!branchLanes.get(key).includes(input))branchLanes.get(key).push(input);
+      }
+    }
     const mergeLinks=new Map();
     for(const c of directed) {
       const joint=sheet.roads.find(r=>r.id===c.to.road)?.ends[startEnd].joint;
-      if(!mergeJoints.has(joint))continue;
+      if(!mergeJoints.has(joint)&&!splitJoints.has(joint))continue;
       const from=lanes.get(laneKey(c.from)),to=lanes.get(laneKey(c.to));if(!from||!to)continue;
       const a=from.points[startEnd?from.points.length-1:0],b=from.points[exitEnd?from.points.length-1:0];
       const out=to.points[startEnd?to.points.length-1:0],next=to.points[startEnd?to.points.length-2:1];
       const angle=Math.atan2(b.y-a.y,b.x-a.x)*180/Math.PI,exitAngle=Math.atan2(next.y-out.y,next.x-out.x)*180/Math.PI;
       const bend=Math.abs(((angle-exitAngle+540)%360)-180);
-      mergeLinks.set(`${laneKey(c.from)}>${laneKey(c.to)}`,{intersection:`road-merge:${joint}`,junction:{roadMerge:true,entry:c.from.road,exit:c.to.road,input:laneKey(c.from),output:laneKey(c.to),angle:angle+180,exitAngle,mergeBend:bend}});
+      mergeLinks.set(`${laneKey(c.from)}>${laneKey(c.to)}`,{intersection:`road-${mergeJoints.has(joint)?'merge':'split'}:${joint}`,...(splitJoints.has(joint)?{reach:Math.max(...directed.filter(link=>link.from.road===c.from.road).map(link=>laneChanges.stationsOf(lanes.get(laneKey(link.to))).at(-1)))}:{}),junction:{roadMerge:mergeJoints.has(joint),...(splitJoints.has(joint)?{roadSplit:true}:{}),entry:c.from.road,exit:c.to.road,input:laneKey(c.from),output:laneKey(c.to),angle:angle+180,exitAngle,mergeBend:bend}});
     }
     // A side road joining a multi-lane road at a merge may turn directly into
     // any farther lane (legal, and common out of a minor road). The turn keeps
@@ -178,7 +196,7 @@
     }
     function decorateMerges(points) {
       if(!points||!mergeLinks.size)return points;
-      const result=points.map(p=>({...p})),lengths=[0];
+      const result=points.map(p=>({...p,...(branchLanes.has(laneKey(p))?{branches:branchLanes.get(laneKey(p))}:{})})),lengths=[0];
       for(let i=1;i<points.length;i++)lengths.push(lengths.at(-1)+Math.hypot(points[i].x-points[i-1].x,points[i].y-points[i-1].y));
       for(let i=1;i<points.length;i++) {
         const p=points[i-1],q=points[i];if(p.road==null||q.road==null||p.road===q.road)continue;
@@ -187,9 +205,9 @@
         // and receiving stream. This is a collision lookahead envelope, not
         // an invented stop bar or a change to the sheet's road geometry.
         const span=Math.max(p.laneWidth??12*pixelsPerFoot,q.laneWidth??12*pixelsPerFoot)*381/214*4;
-        for(let j=i;j>=0&&lengths[i]-lengths[j]<=span;j--)if(result[j].intersection==null||result[j].junction?.roadMerge)Object.assign(result[j],{intersection:merge.intersection,junction:merge.junction});
+        for(let j=i;j>=0&&lengths[i]-lengths[j]<=span;j--)if(result[j].intersection==null||result[j].junction?.roadSplit||result[j].junction?.roadMerge&&merge.junction.roadMerge)Object.assign(result[j],{intersection:merge.intersection,junction:merge.junction});
         const {reach,...tag}=merge,ahead=Math.max(span,reach??0);
-        for(let j=i+1;j<points.length&&lengths[j]-lengths[i]<=ahead;j++)if(result[j].intersection==null||result[j].junction?.roadMerge)Object.assign(result[j],tag);
+        for(let j=i+1;j<points.length&&lengths[j]-lengths[i]<=ahead;j++)if(result[j].intersection==null||result[j].junction?.roadSplit||result[j].junction?.roadMerge&&merge.junction.roadMerge)Object.assign(result[j],tag);
       }
       return result;
     }
@@ -316,12 +334,24 @@
       }
       displayCache.set(path, points); return points;
     }
+    // A saved route keeps naming its exit road after that road is extended
+    // by drawing on from its end. Follow plain road-to-road continuations
+    // (no intersection movement) and use their exit when exactly one is
+    // reached; otherwise the destination is ambiguous and stays unreachable.
+    function continuedExit(ref) {
+      const e=ref?.e??exitEnd;
+      if(!ref||exits.some(x=>x.road===ref.road&&x.e===e))return null;
+      const found=new Map();
+      for(const lane of roads.lanes)if(lane.road===ref.road)for(const path of pathsFrom(endpoint(lane,e)).values())
+        if(!path.points.some(p=>p.intersection!=null))found.set(`${path.exit.road}:${path.exit.e}`,{road:path.exit.road,e:path.exit.e});
+      return found.size===1?[...found.values()][0]:null;
+    }
     const continues=(road,lane)=>Boolean(adjacency.get(endpoint({road,lane},exitEnd))?.length);
     // A weaving lane can continue physically into an off-ramp while ending
     // for a driver's chosen destination. Reuse the cached legal path search.
     const continuesTo=(road,lane,exit,{anyLane=false}={})=>[...pathsFrom(endpoint({road,lane},exitEnd)).values()]
       .some(p=>p.exit.road===exit.road&&p.exit.e===exit.e&&(anyLane||p.exit.lane===exit.lane)&&!p.laneChanges.length);
-    return { entrances, exits, search, laneKey, continueFrom, personalize, displayPath, laneRecords,continues,continuesTo,decorateMerges,
+    return { entrances, exits, search, laneKey, continueFrom, personalize, displayPath, laneRecords,continues,continuesTo,decorateMerges,continuedExit,
       pairs:roads.laneChangePairs??[],pixelsPerFoot,speed };
 
   }

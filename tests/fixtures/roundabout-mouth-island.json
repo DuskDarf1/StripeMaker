@@ -1,0 +1,205 @@
+{
+ "id": "885fec86-4233-482f-89e2-b319da785ac9",
+ "kind": "roundabout",
+ "name": "Roundabout 1",
+ "x": 1241.7361547860503,
+ "y": 57.32528485759763,
+ "rotation": 350.1205507441565,
+ "approaches": [
+  {
+   "id": "90401139-30b0-4be4-bb35-3f00c24d8895",
+   "angle": 349.42667051326043,
+   "incoming": 1,
+   "outgoing": 1,
+   "width": 12,
+   "outWidth": 12,
+   "median": 12,
+   "radius": 20,
+   "nose": 60,
+   "surface": "grass",
+   "x": 128.78454084046513,
+   "y": -24.194986433782848,
+   "speed": 35,
+   "splitter": 50,
+   "curb": "E",
+   "ar3": 100,
+   "exitCurve": 300,
+   "bend": 0,
+   "yieldSetback": 0,
+   "entryGore": 0,
+   "dest": {},
+   "inLanes": [
+    "4d9a8226-90ba-49f8-9bdd-64c7a878baa3"
+   ],
+   "outLanes": [
+    "d99f3a90-f426-49d5-9d26-32baeb0e5a33"
+   ],
+   "movementAngle": 0
+  },
+  {
+   "id": "09dea59e-6ff2-4ec4-ad86-2f2f576edf11",
+   "angle": 78.15654741626298,
+   "incoming": 1,
+   "outgoing": 1,
+   "width": 12,
+   "outWidth": 12,
+   "median": 12,
+   "radius": 20,
+   "nose": 60,
+   "surface": "grass",
+   "x": 34.46762598743601,
+   "y": 122.46531527188978,
+   "speed": 35,
+   "splitter": 50,
+   "curb": "E",
+   "ar3": 100,
+   "exitCurve": 300,
+   "bend": 0,
+   "yieldSetback": 0,
+   "entryGore": 0,
+   "dest": {},
+   "inLanes": [
+    "a22f44f6-71f1-4243-8f2f-f9c5c5c5caeb"
+   ],
+   "outLanes": [
+    "b981479a-4b71-4741-8097-72ec6d0eb233"
+   ],
+   "movementAngle": 90
+  },
+  {
+   "id": "714defcb-198f-4dc2-9e2e-35e6de800bc8",
+   "angle": 180.1145840224192,
+   "incoming": 2,
+   "outgoing": 2,
+   "width": 12,
+   "outWidth": 12,
+   "median": 12,
+   "radius": 20,
+   "nose": 60,
+   "surface": "grass",
+   "x": -140.92245105730458,
+   "y": 24.542822755853397,
+   "speed": 35,
+   "splitter": 50,
+   "curb": "E",
+   "ar3": 100,
+   "exitCurve": 300,
+   "bend": 0,
+   "yieldSetback": 0,
+   "entryGore": 0,
+   "dest": {
+    "43d9fbc1-55af-43c5-94f2-6336b5dc96e7": [
+     "09dea59e-6ff2-4ec4-ad86-2f2f576edf11"
+    ],
+    "89ee4e1f-268b-48ce-892d-5a475e5087f2": [
+     "714defcb-198f-4dc2-9e2e-35e6de800bc8",
+     "b39ba34d-b33c-4e88-8724-ad14ccf8c8b9",
+     "90401139-30b0-4be4-bb35-3f00c24d8895"
+    ]
+   },
+   "inLanes": [
+    "89ee4e1f-268b-48ce-892d-5a475e5087f2",
+    "43d9fbc1-55af-43c5-94f2-6336b5dc96e7"
+   ],
+   "outLanes": [
+    "8ce749a3-e9a8-4924-be87-f512cc9a6d34",
+    "b6a8095c-0153-4018-90ba-615792452536"
+   ],
+   "movementAngle": 180,
+   "laneDetails": {
+    "43d9fbc1-55af-43c5-94f2-6336b5dc96e7": {
+     "width": 12,
+     "type": "travel",
+     "centerShift": 0
+    },
+    "b6a8095c-0153-4018-90ba-615792452536": {
+     "width": 12,
+     "type": "travel",
+     "centerShift": 0
+    }
+   },
+   "bezierSides": {
+    "exit": {
+     "pull": 0,
+     "offset": 0,
+     "corner": -6.017713242406317,
+     "cornerAt": 0.9612020392406825,
+     "connection": {
+      "along": 0.15970873943231667,
+      "across": 14.950774017801475
+     },
+     "mouth": {
+      "pull": 2.3911554153394157,
+      "offset": 4.266052459200575
+     }
+    },
+    "entry": {
+     "pull": 1.0840309906348564,
+     "offset": 2.9642531256374576,
+     "corner": -0.17217492419131464,
+     "cornerAt": 0.9337355193772563
+    }
+   },
+   "bezier": {
+    "axis": 170.1205507441565,
+    "mouth": {
+     "pull": 19.013094644621287,
+     "offset": -3.35048004587705
+    },
+    "circle": {
+     "pull": 16.9214663298421,
+     "offset": 0
+    }
+   },
+   "entryGores": {
+    "43d9fbc1-55af-43c5-94f2-6336b5dc96e7": 6
+   }
+  },
+  {
+   "id": "b39ba34d-b33c-4e88-8724-ad14ccf8c8b9",
+   "angle": 260.1205507441565,
+   "incoming": 1,
+   "outgoing": 1,
+   "width": 12,
+   "outWidth": 12,
+   "median": 12,
+   "radius": 20,
+   "nose": 60,
+   "surface": "grass",
+   "x": -31.197385687045976,
+   "y": -106.44679143909222,
+   "speed": 35,
+   "splitter": 50,
+   "curb": "E",
+   "ar3": 100,
+   "exitCurve": 300,
+   "bend": 0,
+   "yieldSetback": 0,
+   "entryGore": 0,
+   "dest": {},
+   "inLanes": [
+    "f2ff6727-7823-4e29-96c9-1b0891154015"
+   ],
+   "outLanes": [
+    "bc7a5d2f-f2c3-48a4-916e-40bc909b67a8"
+   ],
+   "movementAngle": 270
+  }
+ ],
+ "movements": [],
+ "roundabout": {
+  "mini": false,
+  "lanes": "auto",
+  "icd": null,
+  "shape": "circle",
+  "ratio": 1,
+  "turn": 350.1205507441565,
+  "widths": null,
+  "laneWidth": null,
+  "apron": 15,
+  "entryRadius": 65,
+  "exitRadius": 65,
+  "exitCurb": true,
+  "spiral": "auto"
+ }
+}

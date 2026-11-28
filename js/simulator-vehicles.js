@@ -28,6 +28,30 @@
     }
     return routes.map((route, i) => ({ ...route, percent: values[i] / 10 }));
   }
+  // Joint lane/route demand at an entrance. Drivers choose their lane before
+  // the sheet edge, so arrivals are paired with destinations to need the
+  // fewest lane changes, while the lane shares (rows) and route shares
+  // (columns) both stay as entered. Entropic transport (Sinkhorn) with a
+  // 0.1-change temperature splits ties proportionally; it is a numerical
+  // assignment policy, not measured lane-choice data. cost[i][j] is the
+  // fewest lane changes from lane i to route j (Infinity: unreachable).
+  function laneAssignment(lanes, routes, cost, epsilon = .1) {
+    const K = cost.map(row => row.map(c => Number.isFinite(c) ? Math.exp(-c / epsilon) : 0));
+    const rowsOk = K.map(row => row.some(k => k > 0)), colsOk = routes.map((_, j) => K.some((row, i) => lanes[i] > 0 && row[j] > 0));
+    const sum = values => values.reduce((a, b) => a + b, 0);
+    const a = lanes.map((v, i) => rowsOk[i] ? v : 0), b = routes.map((v, j) => colsOk[j] ? v : 0);
+    const A = sum(a), Bt = sum(b);
+    if (!(A > 0) || !(Bt > 0)) return lanes.map(() => routes.map(() => 0));
+    const p = a.map(v => v / A), q = b.map(v => v / Bt), u = p.map(() => 1), v = q.map(() => 1);
+    for (let n = 0; n < 500; n++) {
+      for (let i = 0; i < u.length; i++) { const d = sum(K[i].map((k, j) => k * v[j])); u[i] = d > 0 ? p[i] / d : 0; }
+      for (let j = 0; j < v.length; j++) { const d = sum(K.map((row, i) => row[j] * u[i])); v[j] = d > 0 ? q[j] / d : 0; }
+    }
+    // Rows are exact by construction after a final row scaling: every lane
+    // keeps its entered share even where its reachable routes cannot absorb
+    // the route marginal exactly.
+    return K.map((row, i) => { const x = row.map((k, j) => u[i] * k * v[j]), s = sum(x); return s > 0 ? x.map(value => value / s * p[i]) : x; });
+  }
   const routeColor = percent => `hsl(${(120 * (1 - Math.max(0, Math.min(100, percent)) / 100)).toFixed(1)} 80% 42%)`;
   function preparePath(points, controls = []) {
     const line=[];
@@ -84,6 +108,7 @@
     while(heading>1&&path.lengths[heading]-path.lengths[heading-1]<=1e-8)heading--;
     const h0=path.points[heading-1],h1=path.points[heading];
     return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, angle: Math.atan2(h1.y - h0.y, h1.x - h0.x) * 180 / Math.PI,
+      ...(a.branches||b.branches?{branches:a.branches??b.branches}:{}),
       ...(a.level!=null||b.level!=null?{level:f<.5?(a.level??b.level??1):(b.level??a.level??1)}:{}),
       ...(a.circulating!=null||b.circulating!=null?{circulating:Boolean(a.circulating&&b.circulating)}:{}),
       ...(a.roundaboutPhase!=null||b.roundaboutPhase!=null?{roundaboutPhase:f<.5?a.roundaboutPhase:b.roundaboutPhase}:{}),
@@ -166,7 +191,7 @@
     }
     updateCar(car) {
       car.pixelsPerFoot=this.pixelsPerFoot;
-      for(const key of ['road','lane','station','direction','laneChange','intersection','level','circulating','roundaboutPhase','speedLimit'])delete car[key];
+      for(const key of ['road','lane','station','direction','laneChange','intersection','level','circulating','roundaboutPhase','speedLimit','branches'])delete car[key];
       Object.assign(car,position(car.path,car.pathDistance));
     }
     chooseRoute(source) {
@@ -230,6 +255,19 @@
       // current position, stranding it across the continuing stream.
       if(car.path.movements.some(m=>m.junction?.roadMerge&&car.pathDistance>=m.start&&car.pathDistance<=m.end))return false;
       const path=prepared??preparePath(points,this.controls);if(!path.length)return false;
+      // Shortening active steering changes the space swept by the body. Its
+      // earlier gap approval does not cover that new curve, especially where
+      // separately named branches overlap the target lane.
+      if(car.laneChange?.progress>1e-6&&car.laneChange.progress<1-1e-6&&path.maneuvers[0]&&this.behavior){
+        const target=path.maneuvers[0].to,probe={...car,path};
+        if(!this.behavior.safe(probe,this.cars,target,this.speed*(car.driver.speedFactor??1),this.pixelsPerFoot).allowed)return false;
+        // A positive longitudinal target gap can still leave a turning corner
+        // in another branch's body. Keep the old trajectory unless the new
+        // steering sweep is clear of every currently overlapping branch.
+        if(car.branches?.length&&this.cars.some(other=>other!==car&&other.road!==car.road&&
+          car.branches.some(key=>other.branches?.includes(key))&&this.behavior.collisions.contact(
+            {...probe,pathDistance:0},path.maneuvers[0].end,other,0,this.pixelsPerFoot)!=null))return false;
+      }
       car.path=path;car.pathDistance=0;car.committed=new Set();car.conflict=null;delete car.laneIntent;delete car.reservation;this.updateCar(car);this.signals?.observe(car);return true;
     }
     advanceDrivers(seconds) {
@@ -282,6 +320,15 @@
           const points=car.route.compress({car,driver:car.driver,cars:this.cars});
           if(points&&this.replacePath(car,points)){if(car.path.maneuvers[0])car.committed.add(car.path.maneuvers[0]);B.indexCars(this.cars);delete collisionWorld.forecast;delete collisionWorld.predictions;}
         }
+        // A change committed at its start but held there (a queue ahead) has
+        // not yet steered. Traffic can arrive alongside meanwhile, so it is
+        // admitted again before steering off from (nearly) a standstill;
+        // otherwise it waits like any other change. Below 10% progress the
+        // quintic offset is under 1% of the lane shift and 1 ft/s is a crawl:
+        // numerical "not yet steering" bounds, not driver inputs. Moving cars
+        // keep the admission they had when the change began.
+        if(car.speed<=ppf&&!(car.laneChange?.progress>.1))for(const m of car.path.maneuvers)
+          if(car.committed.has(m)&&m.start<=car.pathDistance+1e-6&&m.end>car.pathDistance+1e-6&&!gapCheck(car,m).allowed)car.committed.delete(m);
         let change=car.path.maneuvers.find(m=>m.end>car.pathDistance+1e-6&&!car.committed.has(m));
         const deciding=this.time>=car.decisionAt;
         if(deciding)car.decisionAt=this.time+B.DECISION_INTERVAL;
@@ -449,7 +496,7 @@
     reset() { this.signals?.reset();this.watchdogRemovals=0;this.watchdogEvents=[];this.collisionInterventions=0;this.time = 0; this.pendingSeconds=0;this.sources.clear(); this.cars = []; }
 
   }
-  const api = { Engine, preparePath, position, DEFAULT_RATE, MAX_RATE, SPEED_FPS, distribution, routeColor };
+  const api = { Engine, preparePath, position, DEFAULT_RATE, MAX_RATE, SPEED_FPS, distribution, laneAssignment, routeColor };
   (globalThis.StripeMaker ??= {}).simulatorVehicles = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

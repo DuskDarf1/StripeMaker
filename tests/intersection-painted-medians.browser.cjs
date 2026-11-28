@@ -50,7 +50,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(marks.length, 2);
     assert.ok(marks.some(m => m.paths.some(p => p.color === '#ffffff')));
     // No raised fills or curbs remain for either painted island.
-    assert.equal(await page.locator('.roadLayer path[fill="#5e7f3c"], .roadLayer path[fill="#bdbbb4"]').count(), 0);
+    assert.equal(await page.locator('.roadLayer path[fill="#00d906"], .roadLayer path[fill="#bdbbb4"]').count(), 0);
     await selectChoice(page.locator('#intersection-median-color'), 'white');
     assert.ok((await stripes()).every(m => m.paths.every(p => p.color === '#ffffff')));
     await selectChoice(page.locator('#intersection-median-color'), 'yellow');

@@ -87,16 +87,20 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.deepEqual(list.slice(1).map(l => l.on.k).sort(), [0, 1, 2]);
     assert(list.slice(1).every(l => l.style === 'dottedGuide'));
 
-    // A click on a line marks all of it; high contrast skip lines add black.
+    // A click on a default line selects it like a drawn line; choosing a
+    // marking then replaces that default along its whole length.
     await page.locator('.lineOverlay button[data-end]').first().focus(); await page.keyboard.press('Escape');
-    await page.locator('#chooseLine').click(); await page.locator('#markingSearch').fill('skip line');
-    await page.locator('#markingGrid button').first().click();
-    await page.locator('#lineContrast').check();
     a = await client({ x: 400, y: 560 + 72 });
     await page.mouse.click(a.x, a.y);
+    assert.equal((await lines()).length, 4, 'selecting a default adds nothing');
+    assert.match(await page.locator('#lineName').textContent(), /^Selected default: Solid line \(white\)/);
+    assert.equal(await page.locator('.lineOverlay button[data-end]').count(), 2, 'a default has end nodes');
+    await page.locator('#chooseLine').click(); await page.locator('#markingSearch').fill('skip line');
+    await page.locator('#markingGrid button').first().click();
     list = await lines();
     assert.equal(list.length, 5);
-    assert.deepEqual([list[4].from, list[4].to, list[4].contrast], [0, 1, undefined], 'no contrast on the right edge line');
+    assert.deepEqual([list[4].style, list[4].from, list[4].to, list[4].replacesDefault, list[4].on], ['skip', 0, 1, true, { road: 1, k: 2 }]);
+    assert.equal(await page.locator('#restoreLine').isVisible(), true);
     // Contrast on a lane line: select the first line, switch it to a skip with contrast.
     await page.locator('.lineOverlay button[data-end]').first().focus(); await page.keyboard.press('Escape');
     a = await client({ x: 400, y: 560 });
@@ -118,6 +122,53 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     list = await lines();
     assert.deepEqual(list.at(-1).on, { road: 3, k: 'C' });
     await page.screenshot({ path: '/tmp/stripemaker-longitudinal.png' });
+
+    // Default lines take the same controls as drawn ones.
+    await page.locator('.lineOverlay button[data-end]').first().focus(); await page.keyboard.press('Escape');
+    const selection = () => page.evaluate(() => StripeMaker.longitudinal.diagnostics().selectedDefault);
+    const onKey = key => page.evaluate(key => StripeMaker.sheets.selected.lines.filter(l => l.replacesDefault && StripeMaker.longitudinal.keyOf(l.on) === key), key);
+    const yellowAt = (x, y) => page.evaluate(({ x, y }) => [...StripeMaker.sheets.selected.roadLayer.querySelectorAll('.roadMarking')].some(p => {
+      if (p.getAttribute('stroke') !== '#ffc72c') return false; const n = p.getTotalLength();
+      for (let d = 0; d <= n; d += 2) { const q = p.getPointAtLength(d); if (Math.abs(q.x - x) < 3 && Math.abs(q.y - y) < 3) return true; } return false; }), { x, y });
+    const before = (await lines()).length;
+    a = await client({ x: 800, y: 560 - 72 });
+    await page.mouse.click(a.x, a.y);
+    assert.equal(await selection(), 'r:2:0');
+    // Pressing an end node without moving it leaves the default alone.
+    let handle = await page.locator('.lineOverlay button[data-end="to"]').boundingBox();
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2); await page.mouse.down(); await page.mouse.up();
+    assert.equal((await lines()).length, before);
+    // Nudging an end draws the default as a line that replaces it.
+    await page.locator('.lineOverlay button[data-end="to"]').focus(); await page.keyboard.press('Shift+ArrowLeft');
+    let edge = await onKey('r:2:0');
+    assert.equal(edge.length, 1); assert.equal(edge[0].replacesDefault, true); assert.equal(edge[0].style, 'solid'); assert.equal(edge[0].color, 'yellow');
+    assert(Math.abs(edge[0].to * 750 - (750 - 60)) < 1.5, JSON.stringify(edge[0]));
+    assert.equal(await yellowAt(1430, 488), false, 'the trimmed end stays clear: the default does not show through');
+    // Restore Default brings it back, selected.
+    await page.locator('#restoreLine').click();
+    assert.equal((await onKey('r:2:0')).length, 0);
+    assert.equal(await selection(), 'r:2:0');
+    assert.equal(await yellowAt(1430, 488), true);
+    // Delete erases a default with a selectable No line; deleting that restores it.
+    await page.keyboard.press('Delete');
+    edge = await onKey('r:2:0');
+    assert.deepEqual([edge.length, edge[0].style, edge[0].from, edge[0].to, edge[0].replacesDefault], [1, 'none', 0, 1, true]);
+    assert.equal(await yellowAt(800, 488), false);
+    await page.mouse.click(a.x, a.y);
+    assert.match(await page.locator('#lineName').textContent(), /^Selected: No line/);
+    await page.keyboard.press('Delete');
+    assert.equal((await onKey('r:2:0')).length, 0);
+    assert.equal(await yellowAt(800, 488), true);
+    await page.locator('#undoButton').click();
+    assert.equal((await onKey('r:2:0'))[0]?.style, 'none');
+    await page.locator('#redoButton').click();
+    // A two-way road's centerline default is its double yellow.
+    a = await client({ x: 300, y: 840 });
+    await page.mouse.click(a.x, a.y);
+    assert.equal(await selection(), 'r:3:C');
+    assert.match(await page.locator('#lineName').textContent(), /^Selected default: Double solid lines \(yellow\)/);
+    await page.keyboard.press('Escape');
+    assert.equal((await lines()).length, before);
 
     // Through an intersection: a skip line on a movement edge continues the
     // pattern of the road lane line that feeds it.

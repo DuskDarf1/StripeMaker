@@ -2044,7 +2044,7 @@
     const begin = L.divided ? 0 : L.nose + NOSE_RADIUS;
     const se = L.meet(entrySide, endRing);
     if (se <= begin + 1) return null;
-    const entry = L.line(entrySide, begin, se);
+    let entry = L.line(entrySide, begin, se);
     let exit;
     if (exitBoundary && exitBoundary.sp > begin) {
       // The departing divider replaces the exit-side painted edge. Its
@@ -2066,6 +2066,25 @@
       if (sx <= begin + 1) return null;
       exit = L.line(exitSide, begin, sx);
     }
+    if (L.divided) {
+      // A divided approach's island is open at the mouth, where the road's
+      // median continues. The pavement outline closes the mouth with one
+      // straight edge between its outer corners (approachEdge), and a median
+      // drawn up to the mouth ends on it. Side-specific mouth edits rotate
+      // each carriageway's own station 0 away from that edge, so carry both
+      // island sides to the same edge instead of leaving an asphalt wedge.
+      // It reaches MOUTH_OVERLAP past the edge, so the two fills overlap
+      // instead of leaving an anti-aliased seam between them.
+      const a = L.a;
+      let m0 = L.P(a.incoming ? L.entryOff(a.incoming, 0) : L.exitOff(0, 0), 0);
+      let m1 = L.P(a.outgoing ? L.exitOff(a.outgoing, 0) : L.entryOff(0, 0), 0);
+      const d = unit(sub(m1, m0));
+      let out = { x: -d.y, y: d.x };
+      if (dot(out, sub(m0, { x: 0, y: 0 })) < 0) out = mul(out, -1);
+      m0 = add(m0, mul(out, MOUTH_OVERLAP)); m1 = add(m1, mul(out, MOUTH_OVERLAP));
+      entry = toMouthEdge(entry, m0, m1);
+      exit = toMouthEdge(exit, m0, m1);
+    }
     const end = endRing.arc(polar(exit.at(-1)), polar(entry.at(-1)), true);
     if (end.length < 3) return null;
     // Corners: the exit side's R 3' and the entry side's R 2'.
@@ -2084,6 +2103,28 @@
       }
     }
     return points;
+  }
+  // A splitter side (a polyline from the mouth toward the circle) carried to
+  // the straight mouth edge m0-m1: trimmed where it starts outside that edge,
+  // or extended back along its first direction (at most 20 ft) where it starts
+  // inside. The roundabout center (the origin) is on the inside.
+  const MOUTH_OVERLAP = 0.25; // feet: hides the seam only, not a dimension
+  function toMouthEdge(line, m0, m1) {
+    const d = sub(m1, m0);
+    if (length(d) < 1e-9 || line.length < 2) return line;
+    const side = p => d.x * (p.y - m0.y) - d.y * (p.x - m0.x);
+    const inward = Math.sign(side({ x: 0, y: 0 })) || 1;
+    const i = line.findIndex(p => side(p) * inward > 1e-9);
+    if (i < 0) return line;
+    if (i > 0) {
+      const p = line[i - 1], q = line[i], t = side(p) / (side(p) - side(q));
+      return [add(p, mul(sub(q, p), t)), ...line.slice(i)];
+    }
+    const p = line[0], back = unit(sub(line[0], line[1]));
+    const rate = side(add(p, back)) - side(p);
+    if (Math.abs(rate) < 1e-12) return line;
+    const k = -side(p) / rate;
+    return k > 0 && k <= 20 ? [add(p, mul(back, k)), ...line] : line;
   }
   // Where each splitter side's yellow lane edge line ends: at the island's
   // end corner, past which the painted nose is outlined in white.

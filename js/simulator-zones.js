@@ -77,7 +77,7 @@
    for(const id of ['speedZoneMph','speedZoneMphValue']){get(id).disabled=!!running();if(z&&document.activeElement!==get(id))get(id).value=z.mph;}
    if(overlay.hidden||!sheets.selected?.inchesPerPixel)return;
    const root=svg('svg',{'aria-label':'Road speed zones'},overlay),sheet=sheets.selected;
-   for(const road of sheet.roads){const g=geometry(road.id);if(!g?.line.length)continue;
+   for(const road of sheet.roads){if(app.roadEditor.isSidewalk?.(road))continue;const g=geometry(road.id);if(!g?.line.length)continue;
     for(const section of sections(sheet.speedZones??[],road.id)){
      const poly=[...slice(g.left,section.from,section.to),...slice(g.right,section.from,section.to).reverse()].map(p=>sheets.toScreen(p));
      svg('path',{d:`M${poly.map(p=>`${p.x},${p.y}`).join('L')}Z`,fill:'none',stroke:'#ffcc00','stroke-width':2},root);
@@ -86,7 +86,7 @@
    }
    if(drag){const g=geometry(drag.road),a=sheets.toScreen(at(g.line,g.lengths,drag.from*g.lengths.at(-1))),b=sheets.toScreen(at(g.line,g.lengths,drag.to*g.lengths.at(-1)));svg('path',{d:`M${a.x},${a.y}L${b.x},${b.y}`,stroke:'#ffcc00','stroke-width':5,opacity:.6},root);}
   }
-  function hit(event){const p=sheets.toImage(event.clientX,event.clientY);let best=null;for(const road of sheets.selected?.roads??[]){const g=geometry(road.id),outline=[...g.left,...[...g.right].reverse()];if(!app.intersectionGeometry.contains(p,outline))continue;const level=app.levels.levelAt(sheets.selected,p,road.id);if(!best||level>=best.level)best={road:road.id,f:project(g.line,g.lengths,p).s/g.lengths.at(-1),level};}return best;}
+  function hit(event){const p=sheets.toImage(event.clientX,event.clientY);let best=null;for(const road of sheets.selected?.roads??[]){if(app.roadEditor.isSidewalk?.(road))continue;const g=geometry(road.id),outline=[...g.left,...[...g.right].reverse()];if(!app.intersectionGeometry.contains(p,outline))continue;const level=app.levels.levelAt(sheets.selected,p,road.id);if(!best||level>=best.level)best={road:road.id,f:project(g.line,g.lengths,p).s/g.lengths.at(-1),level};}return best;}
   function changed(){sheets.save(sheets.selected);app.history.record();app.simulator.refreshOverlay();render();}
   button.addEventListener('click',()=>{if(running()||!sheets.selected?.inchesPerPixel)return;app.simulator.cancelPlacement();mode=!mode;selected=null;get('simulatorStatus').textContent=mode?'Drag along a road to set a speed zone. Click a section to edit it. Escape finishes.':'';app.simulator.refreshOverlay(false);render();});
   workspace.addEventListener('pointerdown',e=>{if(!mode||panel.hidden||running()||e.button!==0||e.target.closest('button,input,select'))return;const h=hit(e);if(!h)return;e.preventDefault();e.stopImmediatePropagation();drag={road:h.road,from:h.f,to:h.f,pointer:e.pointerId,x:e.clientX,y:e.clientY};workspace.setPointerCapture(e.pointerId);},true);

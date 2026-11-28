@@ -148,9 +148,11 @@
     engine=target;const sheet=S.selected;if(!sheet?.inchesPerPixel)return;
     const network=A.intersections.simulatorNetwork(sheet);
     const records=(sheet.intersections??[]).filter(i=>i.trafficSignal?.version).map(item=>({id:item.id,config:item.trafficSignal,movements:network.movements.filter(m=>m.intersection===item.id),pedConflicts:Object.fromEntries(network.movements.filter(m=>m.intersection===item.id).map(m=>[M.key(m),(M.features.pedestrians?item.trafficSignal.peds:[]).filter(p=>{const marking=sheet.markings.find(x=>x.id===p.marking);return marking&&M.crosses(m.points,crosswalkEnds(marking));}).map(p=>p.phase)])),detectors:item.trafficSignal.detectors.map(d=>detectorWorld(item,d))}));
-    const next=JSON.stringify([sheet.id,sheet.inchesPerPixel,records]);
+    // Signals on road stop lines (Simulator › Add Signal control).
+    const roadSignals=(sheet.markings??[]).filter(m=>m.type==='stopLine'&&m.trafficControl?.type==='signal').map(m=>({marking:m.id,...structuredClone(m.trafficControl)}));
+    const next=JSON.stringify([sheet.id,sheet.inchesPerPixel,records,roadSignals]);
     if(target.signalSignature===next)return;
-    target.signals=new M.System(records,12/sheet.inchesPerPixel);target.signalSignature=next;
+    target.signals=new M.System(records,12/sheet.inchesPerPixel,roadSignals);target.signalSignature=next;
   }
   const controller=item=>engine?.signals?.records.get(item.id)?.controller;
   function clearDescriptions(parent){for(const control of parent.querySelectorAll('[aria-describedby]'))for(const id of control.getAttribute('aria-describedby').split(' '))get(id)?.remove();}

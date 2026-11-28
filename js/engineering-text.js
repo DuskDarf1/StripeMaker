@@ -12,6 +12,8 @@
   let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity;
   for(const poly of polys)for(const p of poly){left=Math.min(left,p.x);top=Math.min(top,p.y);right=Math.max(right,p.x);bottom=Math.max(bottom,p.y);}
   if(!Number.isFinite(left)){left=top=0;right=f.units/2;bottom=f.units;}
+  // White padding around the glyphs so the callout reads at a distance.
+  const pad=f.units*.3;left-=pad;top-=pad;right+=pad;bottom+=pad;
   const width=Math.max(1,right-left),height=Math.max(1,bottom-top);
   const paths=polys.map(poly=>'M'+poly.map(p=>`${+(p.x-left).toFixed(3)} ${+(p.y-top).toFixed(3)}`).join(' L')+' Z').join(' ');
   const result={width,height,paths};if(cache.size>100)cache.clear();cache.set(text,result);return result;

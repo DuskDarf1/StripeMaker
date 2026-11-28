@@ -356,15 +356,79 @@
     const along=dx*Math.cos(a)+dy*Math.sin(a),across=-dx*Math.sin(a)+dy*Math.cos(a);
     return Math.abs(along)<=d.length*ppf/2+half&&Math.abs(across)<=d.width*ppf/2;
   }
+  // Road signals: a signal on a road stop line, gating every movement that
+  // crosses it (a road-to-road join or merge). Linked to an intersection
+  // controller it shows green/yellow with the chosen phases; otherwise it
+  // runs its own fixed cycle. Timing values are user inputs. The yellow
+  // bounds follow MUTCD 11th ed. 4F.17 (3 to 6 s):
+  // https://mutcd.fhwa.dot.gov/pdfs/11th_Edition/part4.pdf
+  const ROAD_SIGNAL_TIMING={green:30,yellow:4,red:30};
+  const ROAD_SIGNAL_LIMITS={green:[1,300],yellow:[3,6],red:[0,300]};
+  function roadSignalTiming(timing={}) {
+    return Object.fromEntries(Object.entries(ROAD_SIGNAL_TIMING).map(([k,v])=>{
+      const value=Number(timing[k]),[lo,hi]=ROAD_SIGNAL_LIMITS[k];return [k,Number.isFinite(value)?Math.max(lo,Math.min(hi,value)):v];
+    }));
+  }
+  // Steady yellow warns of red (F.S. 316.075(1)(b)): the same stop-or-proceed
+  // decision as intersection signals, using current/local speed.
+  function yellowDecision(car,state,remaining,left,ppf) {
+    const preferred=car.driver?.deceleration??2,safe=Math.max(preferred,car.driver?.safeBraking??4),ppm=ppf/.3048;
+    const needed=car.speed*car.speed/(2*Math.max(.001*ppf,remaining))/ppm;
+    const approachSpeed=Math.min(car.speed,car.desiredSpeed??car.speed),clears=remaining<=approachSpeed*left;
+    state.yellowPass=needed>preferred&&(clears||needed>safe);
+    if(!state.yellowPass)state.braking=Math.max(preferred,Math.min(safe,needed));
+  }
   class System {
-    constructor(records=[],ppf=1) {this.records=new Map(records.map(r=>{const controller=new Controller(r.config);controller.errors.push(...conflictErrors(controller.config,r.movements));return [r.id,{...r,controller}];}));this.ppf=ppf;}
-    reset(){for(const r of this.records.values()){r.controller.reset();r.controller.errors.push(...conflictErrors(r.controller.config,r.movements));}}
+    constructor(records=[],ppf=1,roadSignals=[]) {this.records=new Map(records.map(r=>{const controller=new Controller(r.config);controller.errors.push(...conflictErrors(controller.config,r.movements));return [r.id,{...r,controller}];}));this.ppf=ppf;this.roadSignals=roadSignals;this.time=0;}
+    reset(){this.time=0;for(const r of this.records.values()){r.controller.reset();r.controller.errors.push(...conflictErrors(r.controller.config,r.movements));}}
+    // A road signal's aspect and the yellow time left. A missing or
+    // unconfigured linked controller falls back to the signal's own cycle.
+    roadAspect(signal) {
+      const record=signal.intersection!=null&&this.records.get(signal.intersection);
+      if(record?.config?.version&&!record.controller.errors.length) {
+        const phases=(signal.phases??[]).filter(n=>record.controller.config.phases[n-1]?.enabled),aspects=phases.map(n=>record.controller.aspect(n));
+        if(aspects.includes('green'))return {aspect:'green',left:0};
+        if(aspects.includes('yellow'))return {aspect:'yellow',left:Math.max(0,...record.controller.rings.filter(r=>r.state==='yellow'&&phases.includes(r.phase)).map(r=>record.controller.config.phases[r.phase-1].yellow-r.elapsed))};
+        return {aspect:'red',left:0};
+      }
+      const t=roadSignalTiming(signal.timing),cycle=t.green+t.yellow+t.red,at=mod(this.time,cycle);
+      return at<t.green?{aspect:'green',left:0}:at<t.green+t.yellow?{aspect:'yellow',left:t.green+t.yellow-at}:{aspect:'red',left:0};
+    }
     step(dt,cars,time) {
+      // A car waiting at a linked road signal calls its phases, like a
+      // locking detector at the bar; serving the phase clears the call.
+      for(const car of cars) {
+        const signal=car.signalControl;if(!signal?.road||signal.allowed)continue;
+        const record=this.records.get(signal.movement.control.signal.intersection);
+        for(const n of signal.movement.control.signal.phases??[])if(record?.controller.config.phases[n-1]?.enabled)record.controller.calls.add(n);
+      }
       for(const r of this.records.values()) {const occupied=new Set();for(const d of r.detectors??[])if(cars.some(car=>detectorContains(d,car,this.ppf)))occupied.add(d.id);r.controller.step(dt,occupied,time);}
+      this.time+=dt;
       for(const car of cars)this.observe(car);
+    }
+    observeRoad(car,half) {
+      for(const control of car.path.controls??[]) {
+        if(control.type!=='roadSignal')continue;
+        const remaining=control.distance-car.pathDistance-half;
+        if(remaining<-.001*this.ppf)continue; // entered on green or a yellow pass
+        const {aspect,left}=this.roadAspect(control.signal),token=control.id,state=car.roadSignalMemory??={};
+        if(state.token!==token)Object.assign(state,{token,yellowPass:false,braking:null,last:null});
+        if(aspect==='yellow'&&(state.last!=='yellow'||state.yellowPass))yellowDecision(car,state,remaining,left,this.ppf);
+        if(aspect!=='yellow')state.yellowPass=false;if(aspect==='green')state.braking=null;state.last=aspect;
+        const allowed=aspect==='green'||aspect==='yellow'&&state.yellowPass;
+        // Only a gate that holds the car replaces a farther intersection gate;
+        // a green road signal leaves the next signal in charge.
+        if(allowed||car.signalControl&&car.signalControl.distance-car.pathDistance-half<remaining)return;
+        car.signalControl={movement:{control,start:control.distance,end:control.distance},road:true,aspect,yielding:false,distance:control.distance,remaining:Math.max(0,remaining),allowed:false,priority:0,token,braking:state.braking};
+        return;
+      }
     }
     observe(car) {
       delete car.signalControl;
+      this.observeIntersections(car);
+      if(this.roadSignals.length)this.observeRoad(car,Math.max(this.ppf,Math.min(car.laneWidth??12*this.ppf,12*this.ppf)-2*this.ppf)*381/214/2);
+    }
+    observeIntersections(car) {
       const half=Math.max(this.ppf,Math.min(car.laneWidth??12*this.ppf,12*this.ppf)-2*this.ppf)*381/214/2;
       for(const m of car.path.movements) {
         const record=this.records.get(m.intersection);if(!record||m.end<car.pathDistance)continue;
@@ -407,6 +471,6 @@
     }
     snapshot(){return [...this.records].map(([id,r])=>({id,...r.controller.snapshot()}));}
   }
-  const api={features,normalize,validate,phase,key,reorderPhase,greenPhases,setPhaseMode,headMovements,assignHeadMovement,Controller,System,indication,greenMode,movementType,phaseMode,movementState,canYieldTo,detectorPhases,detectorContains,mod,crosses,conflictErrors,validateSaved,remap};
+  const api={ROAD_SIGNAL_TIMING,ROAD_SIGNAL_LIMITS,roadSignalTiming,features,normalize,validate,phase,key,reorderPhase,greenPhases,setPhaseMode,headMovements,assignHeadMovement,Controller,System,indication,greenMode,movementType,phaseMode,movementState,canYieldTo,detectorPhases,detectorContains,mod,crosses,conflictErrors,validateSaved,remap};
   if(typeof module!=='undefined')module.exports=api;else (globalThis.StripeMaker??={}).simulatorSignals=api;
 })();

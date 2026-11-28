@@ -120,6 +120,15 @@ test('explicit converging road links receive upstream merge conflicts without ch
   assert(m?.junction.roadMerge);const join=V.preparePath(raw).roadEntries.find(e=>e.road===3).distance;assert(m.start<join&&m.end>join);assert(require('../js/simulator-routing.js').sameTurns(points,[]));
   return {path,pathDistance:0,entryIntersection:m.intersection};};
  const through=make(1),feeder=make(2);assert(T.order(feeder,through)>0);assert(T.order(through,feeder)<0);
+ const C=require('../js/simulator-collisions.js'),B=require('../js/simulator-drivers.js');
+ const m=through.path.movements[0],join=through.path.roadEntries.find(p=>p.road===3);
+ Object.assign(through,{id:1,pixelsPerFoot:1,driver:B.profile(()=>.5,0),speed:0,reservation:true,pathDistance:m.start+20});
+ Object.assign(through,V.position(through.path,through.pathDistance));
+ C.reservations([through],1,1.67/.3048,0,.73/.3048,30,new Map(),[feeder]);
+ assert.equal(through.entryCommitted,false,'sensing-envelope entry is still a provisional permission');
+ through.pathDistance=join.distance-5;through.reservation=true;Object.assign(through,V.position(through.path,through.pathDistance));
+ C.reservations([through],1,1.67/.3048,1,.73/.3048,30,new Map(),[feeder]);
+ assert.equal(through.entryCommitted,true,'the actual conflict point makes the accepted clearance committed');
  const separate=build(sheet,{...roads,connections:[link(1,3)]},empty,false,()=>null,{pixelsPerFoot:1});
  const raw=separate.search({road:1,lane:0,e:0}).get('r:3:0').points;assert(!separate.decorateMerges(raw).some(p=>p.junction?.roadMerge),'unjoined crossing geometry cannot create a merge');
  const reverse=build(sheet,roads,empty,true,()=>null,{pixelsPerFoot:1});
@@ -149,4 +158,65 @@ test('a side road at a merge may turn directly into a farther lane only when ord
  assert(T.order(car(1,feeder),car(2,through))>0,'the turning side road yields to through traffic');
  // A bicycle facility between the lanes is never crossed by the turn.
  assert(!routes(build(sheet,roads(true),empty,false,()=>null,{pixelsPerFoot:1}),2).includes('r:4:0'));
+});
+
+test('shared branch streams retain following without overwriting a nearby merge',()=>{
+ const V=require('../js/simulator-vehicles.js'),B=require('../js/simulator-drivers.js');
+ const record=(id,a,b)=>({road:id,lane:0,open:[true,true],points:Array.from({length:41},(_,i)=>({
+  x:a.x+(b.x-a.x)*i/40,y:a.y+(b.y-a.y)*i/40,road:id,lane:0,laneWidth:12,station:Math.hypot(b.x-a.x,b.y-a.y)*i/40,direction:1,level:1}))});
+ const sheet={roads:[road(1,1,2),road(2,3,2),road(3,2,4),road(4,4,5),road(5,4,6)]};
+ const roads={lanes:[record(1,{x:-200,y:0},{x:0,y:0}),record(2,{x:-200,y:-100},{x:0,y:0}),record(3,{x:0,y:0},{x:40,y:0}),record(4,{x:40,y:0},{x:240,y:0}),record(5,{x:40,y:0},{x:240,y:8})],connections:[link(1,3),link(2,3),link(3,4),link(3,5)]};
+ // The second lane on a receiving branch can be crossed by the other
+ // branch's turning body even though it has no direct split link itself.
+ const adjacent={...record(4,{x:40,y:12},{x:240,y:12}),lane:1};adjacent.points=adjacent.points.map(p=>({...p,lane:1}));roads.lanes.push(adjacent);
+ const g=build(sheet,roads,empty,false,()=>null,{pixelsPerFoot:1});
+ assert(g.decorateMerges(adjacent.points).every(p=>p.branches?.includes('r:3:0')),'adjacent receiving lanes retain the common branch identity');
+ const make=(id,to,station)=>{
+  const raw=g.search({road:1,lane:0,e:0}).get('r:'+to+':0').points,path=V.preparePath(g.decorateMerges(raw));
+  assert(path.movements.some(m=>m.intersection==='road-merge:2'&&m.junction.roadMerge),'downstream split cannot erase merge admission');
+  assert(path.movements.some(m=>m.junction.roadSplit));
+  assert(require('../js/simulator-routing.js').sameTurns(path.points,[]),'shared branch tags do not invent turn restrictions');
+  const d=path.roadEntries.find(e=>e.road===to).distance+station;
+  return {id,path,pathDistance:d,distance:d,speed:10,driver:B.profile(()=>.5,0),...V.position(path,d)};
+ };
+ const a=make(1,4,100),b=make(2,5,130);B.indexCars([a,b]);
+ assert.equal(B.leader(a,[a,b],1,30)?.car.id,b.id,'overlapping branches share normal moving-leader following');
+ assert.equal(B.leader(b,[a,b],1,30),null,'the branch ahead never follows its own follower');
+ // Replanning can start beyond the split, while the next merge owns the
+ // intersection tag. The common feeding lane must still identify the stream.
+ for(const c of [a,b]){
+  const points=g.decorateMerges(c.path.points.filter(p=>p.road===(c===a?4:5))).map(p=>({...p,intersection:'next-'+c.id,junction:undefined}));
+  c.path=V.preparePath(points);c.pathDistance=c===a?100:130;Object.assign(c,V.position(c.path,c.pathDistance));
+ }
+ B.indexCars([a,b]);
+ assert.equal(B.leader(a,[a,b],1,30)?.car.id,b.id,'replanned overlapping branch still follows across different merge identities');
+ assert.equal(B.leader(b,[a,b],1,30),null,'independent branch identity keeps symmetric front/back ordering');
+ b.angle=45;B.indexCars([a,b]);
+ assert.equal(B.leader(a,[a,b],1,30)?.car.id,b.id,'turning branch body remains visible until its rear leaves the common corridor');
+
+
+});
+
+test('lane-change admission observes target-lane traffic on an overlapping receiving branch',()=>{
+ const V=require('../js/simulator-vehicles.js'),B=require('../js/simulator-drivers.js');
+ const branches=['r:67:1'];
+ const points=[0,50,100].map(station=>({x:station,y:12-station*.12,road:77,lane:0,station,direction:1,laneWidth:12,branches,
+  maneuver:{road:77,from:0,to:1,progress:station/100,toX:station,toY:0,fromX:station,fromY:12}}));
+ const path=V.preparePath(points),driver=B.profile(()=>.5,0);
+ const car={id:1,path,pathDistance:0,distance:0,speed:10,driver,...V.position(path,0)};
+ const other={id:2,x:8,y:0,angle:0,road:78,lane:0,station:8,direction:1,laneWidth:12,branches,speed:10,driver};
+ const cars=[car,other];B.indexCars(cars);
+ const check=B.safe(car,cars,1,30,1);
+ assert.equal(check.allowed,false,'different road ID cannot hide an occupied target lane');
+ assert.equal(check.neighbors.front.car.id,other.id);
+ const engine=new V.Engine({behavior:B,pixelsPerFoot:1,speed:30});engine.cars=cars;
+ car.laneChange={road:77,from:0,to:1,progress:.2};
+ assert.equal(engine.replacePath(car,points),false,'shortening active steering must recheck the occupied target corridor');
+ assert.equal(car.path,path,'denied compression preserves the original accepted trajectory');
+ other.x=90;other.y=-9;B.indexCars(cars);
+ assert.equal(B.safe(car,cars,1,30,1).allowed,true,'nominal longitudinal target gap is positive');
+ assert.equal(engine.replacePath(car,points),false,'a new steering sweep cannot cut through a branch body despite a positive target gap');
+ other.y=-20;B.indexCars(cars);
+ assert.equal(B.safe(car,cars,1,30,1).allowed,true,'separated branch does not block a clear target lane');
+ assert.equal(engine.replacePath(car,points),true,'clear target still permits steering shortening');
 });

@@ -6,6 +6,8 @@ require('../assets/markings/symbols.js');
 require('../assets/markings/font.js');
 require('../assets/markings/cfx.js');
 require('../assets/markings/bike.js');
+require('../assets/markings/ohio.js');
+require('../assets/markings/caltrans.js');
 const C = require('../js/marking-catalog.js');
 
 const IN = 1 / 12;
@@ -405,4 +407,81 @@ test('crosswalk treatment toggles preserve white markings and accept custom colo
   }
   assert.deepEqual(C.crosswalk({type:'crosswalkAesthetic',variant:'stone',tone:'tan'},a,b),
     C.crosswalk({type:'crosswalk',aesthetic:true,variant:'stone',tone:'tan'},a,b));
+});
+
+test('yellow crosswalks recolor all stripes while preserving geometry, contrast and treatment', () => {
+  const a = { x: 0, y: 0 }, b = { x: 40, y: 0 };
+  const bars = [{ x: 20, y: 0, t: { x: 0, y: 1 } }];
+  for (const options of [{}, { enhanced: true }, { enhanced: true, forceBars: true, barAngle: 30 },
+    { type: 'crosswalkSpecial' }, { aesthetic: true, variant: 'solid', tone: 'custom', aestheticColor: '#346b85' }]) {
+    const marking = { type: 'crosswalk', contrast: true, ...options };
+    const white = C.crosswalk(marking, a, b, bars);
+    const yellow = C.crosswalk({ ...marking, crosswalkColor: 'yellow' }, a, b, bars);
+    assert(white.parts.some(p => p.fill === '#ffffff'));
+    assert.deepEqual(yellow, { ...white, parts: white.parts.map(p => ({ ...p, fill: p.fill === '#ffffff' ? '#ffc72c' : p.fill })) });
+    assert.deepEqual(C.crosswalk({ ...marking, crosswalkColor: 'invalid' }, a, b, bars), white);
+  }
+});
+
+test('crosswalk transverse lines can be hidden without changing emphasis paint', () => {
+ const a={x:0,y:0},b={x:36,y:0},bars=[{x:18,y:0,t:{x:0,y:1}}];
+ for(const contrast of [false,true]) {
+  const m={type:'crosswalk',enhanced:true,contrast};
+  const g=C.crosswalk(m,a,b,bars),hidden=C.crosswalk({...m,hideTransverse:true},a,b,bars);
+  assert.equal(hidden.parts.length,contrast?2:1);
+  assert.deepEqual(hidden.parts.filter(p=>!p.contrast),g.parts.filter(p=>!p.contrast).slice(2));
+ }
+ assert.equal(C.crosswalk({type:'crosswalk',hideTransverse:true},a,b).parts.length,0);
+});
+
+test('even crosswalk bars use adjustable center spacing and retain old defaults', () => {
+ const a={x:0,y:0},b={x:36,y:0},m={type:'crosswalk',enhanced:true};
+ assert.deepEqual(C.crosswalk(m,a,b),C.crosswalk({...m,hideTransverse:false,evenBars:false,barStyle:'single'},a,b));
+ const centers=spacing=>C.crosswalk({...m,hideTransverse:true,evenBars:true,barSpacing:spacing},a,b).parts
+  .map(p=>p.rings[0]).filter(r=>Math.max(...r.map(p=>p[0]))-Math.min(...r.map(p=>p[0]))>1.99)
+  .map(r=>r.reduce((s,p)=>s+p[0],0)/r.length).sort((a,b)=>a-b);
+ for(const spacing of [2.5,3,4,6,8,12]) {const c=centers(spacing);assert(c.length>1);for(let i=1;i<c.length;i++)near(c[i]-c[i-1],spacing,1e-9);}
+});
+
+test('paired crosswalk bars divide the original footprint into painted-clear-painted thirds', () => {
+ const a={x:0,y:0},b={x:36,y:0},bar={x:18,y:0,t:{x:0,y:1}};
+ const m={type:'crosswalk',enhanced:true,hideTransverse:true,barStyle:'pair'};
+ for(const width of [2,3]) {
+  const parts=C.crosswalk(m,a,b,[{...bar,width}]).parts;
+  assert.equal(parts.length,2);
+  const bounds=parts.map(p=>{const xs=p.rings[0].map(p=>p[0]);return [Math.min(...xs),Math.max(...xs)];}).sort((a,b)=>a[0]-b[0]);
+  bounds.forEach(([a,b])=>near(b-a,width/3,1e-9));
+  near(bounds[1][0]-bounds[0][1],width/3,1e-9);
+  near(bounds[0][0],18-width/2,1e-9);near(bounds[1][1],18+width/2,1e-9);
+ }
+ for(const angle of [-90,-45,0,45,90]) {
+  const g=C.crosswalk({...m,evenBars:true,barSpacing:3,barAngle:angle,contrast:true},a,b);
+  assert(g.parts.length>0);assert(g.parts.every(p=>p.rings.flat().flat().every(Number.isFinite)));
+ }
+ const even=C.crosswalk({...m,evenBars:true,barSpacing:3},a,b).parts;
+ for(const part of even) {
+  const xs=part.rings[0].map(p=>p[0]);
+  near(Math.max(...xs)-Math.min(...xs),2/3,1e-9,'each evenly spaced pair uses eight-inch bars');
+ }
+});
+
+test('fish-hook arrows (Ohio TC-71.10) and the U-turn and left turn arrow (Caltrans 3B-24(CA) Type IX)', () => {
+  const lane = [{ left: -6, right: 6 }];
+  // Ohio's overall-dimension table (right alone is drawn 6.07 ft wide; the
+  // table's 7.0 matches its through + right row).
+  const sizes = { turnLeft: [14.67, 6.5], through: [20.67, 3.83], turnRight: [8.0, 6.07], throughLeft: [20.67, 6.5],
+    leftRight: [14.67, 9.67], throughRight: [20.67, 7.0], throughLeftRight: [20.67, 9.67] };
+  for (const [type, [length, width]] of Object.entries(sizes)) {
+    assert(C.find(type).fishhook, type);
+    const g = C.geometry({ type, fishhook: true }, lane), b = C.bounds(g.parts);
+    near(b.y1 - b.y0, length, 0.06, `${type} length`);
+    near(b.x1 - b.x0, width, 0.06, `${type} width`);
+    assert(b.x0 >= -5.5 && b.x1 <= 5.5, `${type} stays within the lane`);
+    const dotted = C.geometry({ type, fishhook: true, dot: true }, lane);
+    const oval = C.bounds([dotted.parts.at(-1)]);
+    near(oval.x1 - oval.x0, 2.33, 0.03, `${type} dot width`); near(oval.y1 - oval.y0, 3.33, 0.03, `${type} dot height`);
+  }
+  for (const type of ['uTurn', 'uTurnLeft', 'mergeLeft']) assert(!C.find(type).fishhook, type);
+  const t6 = C.geometry({ type: 'uTurnLeft' }, lane), b = C.bounds(t6.parts);
+  near(b.y1 - b.y0, 19.06, 0.05, 'Type IX length'); near(b.x1 - b.x0, 7.74, 0.05, 'Type IX width');
 });

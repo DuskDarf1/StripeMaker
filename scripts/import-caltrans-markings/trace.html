@@ -1,0 +1,47 @@
+<script>
+window.result=(async()=>{
+const data=await (await fetch('trace-input.json')).json();
+const S=12,SW=2.6,ER=Math.round(SW/2*S),out={};
+for(const [name,fig] of Object.entries(data)){
+  const pts=fig.outline.flat();const x0=Math.min(...pts.map(p=>p[0]))-6,y0=Math.min(...pts.map(p=>p[1]))-6,x1=Math.max(...pts.map(p=>p[0]))+6,y1=Math.max(...pts.map(p=>p[1]))+6;
+  const W=Math.ceil((x1-x0)*S),H=Math.ceil((y1-y0)*S);
+  const c=new OffscreenCanvas(W,H),g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,H);g.strokeStyle='#000';g.lineWidth=SW*S;g.lineJoin='miter';g.miterLimit=6;g.lineCap='round';
+  for(const p of fig.outline){g.beginPath();p.forEach(([x,y],i)=>i?g.lineTo((x-x0)*S,(y-y0)*S):g.moveTo((x-x0)*S,(y-y0)*S));g.stroke();}
+  const img=g.getImageData(0,0,W,H).data,N=W*H,ink=new Uint8Array(N);for(let i=0;i<N;i++)ink[i]=img[i*4]<128?1:0;
+  // exterior flood fill
+  const ext=new Uint8Array(N),st=[0];ext[0]=1;while(st.length){const i=st.pop(),x=i%W,y=(i/W)|0;for(const j of [x>0?i-1:-1,x<W-1?i+1:-1,y>0?i-W:-1,y<H-1?i+W:-1])if(j>=0&&!ext[j]&&!ink[j]){ext[j]=1;st.push(j);}}
+  // chamfer distance to exterior
+  const D=new Float32Array(N);for(let i=0;i<N;i++)D[i]=ext[i]?0:1e9;
+  const a=1,b=Math.SQRT2;
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){const i=y*W+x;let d=D[i];if(x>0)d=Math.min(d,D[i-1]+a);if(y>0){d=Math.min(d,D[i-W]+a);if(x>0)d=Math.min(d,D[i-W-1]+b);if(x<W-1)d=Math.min(d,D[i-W+1]+b);}D[i]=d;}
+  for(let y=H-1;y>=0;y--)for(let x=W-1;x>=0;x--){const i=y*W+x;let d=D[i];if(x<W-1)d=Math.min(d,D[i+1]+a);if(y<H-1){d=Math.min(d,D[i+W]+a);if(x<W-1)d=Math.min(d,D[i+W+1]+b);if(x>0)d=Math.min(d,D[i+W-1]+b);}D[i]=d;}
+  const M=new Uint8Array(N);let area=0;for(let i=0;i<N;i++)if(D[i]>ER){M[i]=1;area++;}
+  // trace boundaries (marching squares on pixel corners)
+  const inside=(x,y)=>x>=0&&y>=0&&x<W&&y<H&&M[y*W+x]===1;
+  const seen=new Set(),rings=[];
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){
+    if(!inside(x,y)||inside(x,y-1))continue; // top edge of a filled pixel = boundary start
+    const key=x+','+y+',0';if(seen.has(key))continue;
+    // follow boundary edges with filled on the right (clockwise in screen coords)
+    let cx=x,cy=y,dir=0;const ring=[];// dir 0:+x,1:+y,2:-x,3:-y ; at corner (cx,cy)
+    const DX=[1,0,-1,0],DY=[0,1,0,-1];
+    for(let guard=0;guard<4*N;guard++){
+      seen.add(cx+','+cy+','+dir);ring.push([cx,cy]);
+      cx+=DX[dir];cy+=DY[dir];
+      // pixels around corner: decide next dir. Filled is on the right of travel.
+      const px=(d)=>{ // pixel ahead-left and ahead-right relative to dir at new corner
+        const L=[[0,-1],[0,0],[-1,0],[-1,-1]][d], R=[[0,0],[-1,0],[-1,-1],[0,-1]][d];
+        return [inside(cx+L[0],cy+L[1]),inside(cx+R[0],cy+R[1])];};
+      const [l,r]=px(dir);
+      if(l&&r)dir=(dir+3)%4; else if(!l&&r){} else dir=(dir+1)%4;
+      if(cx===x&&cy===y&&dir===0)break;
+    }
+    rings.push(ring);
+  }
+  // Douglas-Peucker
+  const dp=(p,t)=>{if(p.length<3)return p;let m=0,k=0;const A=p[0],B=p.at(-1),L=Math.hypot(B[0]-A[0],B[1]-A[1])||1;for(let i=1;i<p.length-1;i++){const d=Math.abs((B[0]-A[0])*(A[1]-p[i][1])-(A[0]-p[i][0])*(B[1]-A[1]))/L;if(d>m){m=d;k=i;}}return m>t?[...dp(p.slice(0,k+1),t).slice(0,-1),...dp(p.slice(k),t)]:[A,B];};
+  const simp=rings.filter(r=>r.length>40).map(r=>{const far=r.reduce((bi,p,i)=>Math.hypot(p[0]-r[0][0],p[1]-r[0][1])>Math.hypot(r[bi][0]-r[0][0],r[bi][1]-r[0][1])?i:bi,0);return [...dp(r.slice(0,far+1),S*0.12).slice(0,-1),...dp([...r.slice(far),r[0]],S*0.12).slice(0,-1)].map(([x,y])=>[x/S+x0,y/S+y0]);});
+  out[name]={rings:simp,areaPt2:area/S/S,ovals:fig.ovals};
+}
+return out;})();
+</script>

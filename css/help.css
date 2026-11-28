@@ -1,0 +1,87 @@
+/* Help window (help.html): a macOS user guide's layout (table of contents on
+   the left; Back, Forward, Home, title, and Search above the topic) built from
+   SignalMaker's own pieces: editor panel and title bar, square history
+   buttons, Inter/Overpass, and the blue light/dark palette. */
+:root[data-theme="light"] { --helpLink: rgb(0 62 196); }
+:root[data-theme="dark"] { --helpLink: rgb(160 196 255); }
+
+body.helpPage { overflow: hidden; }
+.helpLayout {
+  display: grid;
+  grid-template-columns: minmax(11rem, 13rem) minmax(0, 1fr);
+  gap: 0.75rem;
+  height: 100dvh;
+  padding: 0.75rem;
+}
+
+/* Table of contents. */
+.helpSidebar { min-height: 0; overflow-y: auto; padding: 0.25rem 0.25rem 0.75rem 0; font-family: "Overpass", sans-serif; }
+.helpToc, .helpToc ul { margin: 0; padding: 0; list-style: none; }
+.helpToc ul { padding-left: 0.75rem; }
+.helpTocItem {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  width: 100%;
+  margin: 0.05rem 0;
+  padding: 0.3rem 0.5rem 0.3rem 1.1rem;
+  background: transparent;
+  font-family: "Overpass", sans-serif;
+  font-size: 0.7rem;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+}
+.helpTocToggle { padding-left: 0.2rem; }
+.helpToc .helpChevron { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 0.9rem; height: 0.9rem; margin-top: 0.02rem; font-size: 16px; line-height: 1; transition: 0.15s ease-in-out transform; }
+.helpTocToggle[aria-expanded="true"] .helpChevron { transform: rotate(90deg); }
+.helpTocItem:hover { background: var(--hoverColor); }
+.helpTocItem.active { background: var(--selectedColor); }
+.helpTocItem:focus-visible { outline: 2px solid var(--textColor); outline-offset: -2px; }
+
+/* Topic panel and its toolbar. */
+.helpMain.editor { display: flex; flex-direction: column; width: auto; min-width: 0; max-width: none; min-height: 0; }
+.helpToolbar { gap: 0.35rem; padding: 0.3rem 0.4rem; }
+.helpNav { display: flex; gap: 0.12rem; }
+.helpToolbar .historyButton { width: 1.6rem; min-width: 1.6rem; height: 1.6rem; }
+.helpToolbar .historyButton .material-symbols-outlined { font-size: 1.1rem; }
+.helpGuideTitle { flex: 1 1 auto; min-width: 0; margin: 0 0.25rem; overflow: hidden; font-family: "Overpass", sans-serif; font-size: 16px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.helpSearch { position: relative; flex: 0 1 13rem; min-width: 6rem; }
+.helpToolbar .helpSearch .material-symbols-outlined { position: absolute; top: 50%; left: 0.35rem; transform: translateY(-50%); font-size: 16px; opacity: 0.7; pointer-events: none; }
+#helpSearch { width: 100%; height: 1.6rem; padding: 0.25rem 0.4rem 0.25rem 1.5rem; font-size: 0.7rem; }
+
+.helpMain .helpScroll { flex: 1; min-height: 0; max-height: none; overflow-y: auto; padding: 1.25rem 2rem 2rem; font-size: 0.8rem; }
+.helpArticle { max-width: 34rem; line-height: 1.6; }
+.helpTopicTitle { margin: 0 0 0.75rem; font-family: "Overpass", sans-serif; font-size: 1.3rem; font-weight: 600; line-height: 1.2; }
+.helpTopicTitle:focus, .helpTopicTitle:focus-visible { outline: none; }
+.helpArticle h2 { margin: 0 0 0.5rem; font-family: "Overpass", sans-serif; font-size: 0.9rem; font-weight: 600; }
+.helpArticle p { margin: 0 0 0.75rem; }
+.helpArticle p.lead { font-family: "Overpass", sans-serif; font-size: 1rem; line-height: 1.4; }
+.helpArticle ol, .helpArticle ul { margin: 0 0 0.9rem; padding-left: 1.4rem; }
+.helpArticle li { margin: 0 0 0.6rem; padding-left: 0.15rem; }
+.helpArticle li > p { margin: 0.4rem 0 0; }
+.helpArticle ol > li > ul { margin-top: 0.6rem; }
+.helpArticle ul > li::marker { font-size: 0.9em; }
+.helpArticle hr { margin: 1.25rem 0; }
+.helpArticle a { color: var(--helpLink); text-decoration: none; }
+.helpArticle a:hover { text-decoration: underline; }
+.helpArticle a:focus-visible { outline: 2px solid var(--textColor); outline-offset: 2px; }
+.helpArticle .note, .helpArticle .tip { padding-left: 0.6rem; border-left: 2px solid rgba(var(--baseColor), 0.6); }
+.helpArticle .helpIcon { font-size: 1.15em; line-height: 1; vertical-align: -0.2em; }
+.helpArticle table { width: 100%; margin: 0 0 1rem; border-collapse: collapse; font-size: 0.75rem; }
+.helpArticle th, .helpArticle td { padding: 0.35rem 0.5rem 0.35rem 0; border-bottom: 1px solid rgba(var(--baseColor), 0.45); text-align: left; vertical-align: top; }
+.helpArticle td:last-child { white-space: nowrap; }
+.helpSeeAlso { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid rgba(var(--baseColor), 0.45); }
+.helpSeeAlso ul { list-style: none; padding: 0; }
+.helpSeeAlso li { margin-bottom: 0.3rem; }
+.helpResults { list-style: none; padding: 0 !important; }
+.helpResults li { margin: 0 0 0.9rem; }
+.helpResults p { margin: 0.1rem 0 0; font-size: 0.75rem; opacity: 0.85; }
+
+@media (max-width: 700px) {
+  .helpLayout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 32dvh) minmax(0, 1fr); gap: 0.5rem; padding: 0.5rem; }
+  .helpGuideTitle { display: none; }
+  .helpSearch { flex: 1 1 auto; }
+  .helpMain .helpScroll { padding: 1rem; }
+}
+@media (prefers-reduced-motion: reduce) { .helpToc .helpChevron { transition: none; } }

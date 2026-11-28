@@ -24,6 +24,7 @@
     ['Levels', 'Levels', '7', tool('levelsEditor')],
     ['Download', 'Download', '8', tool('downloadMenu')],
     ['DarkMode', 'Toggle Dark Mode', '9', click('darkMode')],
+    ['OpenHelp', 'Help', 'SHIFT+?', () => app.help?.open()],
     ['Select', 'Select', '0', tool('selectEditor')],
     ['AddRoad', 'Add Road', 'R', () => { tool('elementsEditor')(); if (document.getElementById('addRoad').getAttribute('aria-pressed') !== 'true') click('addRoad')(); }],
     ['AddMedian', 'Add Median', 'M', () => { tool('elementsEditor')(); click('addMedian')(); }],

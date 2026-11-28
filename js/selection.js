@@ -422,6 +422,9 @@
       for(const i of c.intersections)if(i.trafficSignal?.version){i.trafficSignal.peds=i.trafficSignal.peds.filter(p=>signalMarkingMap.has(p.marking));for(const p of i.trafficSignal.peds)p.marking=signalMarkingMap.get(p.marking);if(interMap.has(i.trafficSignal.coordination.reference))i.trafficSignal.coordination.reference=interMap.get(i.trafficSignal.coordination.reference);}
       for (const l of c.lines) {
         if (looseLines.has(l.id)) pastedLoose.push(l);
+        // A loose copy is an ordinary line where it lands; it does not erase
+        // that line's default.
+        if (looseLines.has(l.id)) delete l.replacesDefault;
         if (looseLines.has(l.id) && target) {
           const span = l.to - l.from, start = target.s / target.length;
           Object.assign(l, { on: clone(target.on), from: Math.min(start, 1 - span), to: Math.min(1, start + span) });

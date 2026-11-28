@@ -11,19 +11,22 @@
   path.controls=[];
   for(const control of controls) {
    const t=control.direction,n={x:-t.y,y:t.x},dot=(p,v)=>p.x*v.x+p.y*v.y;
-   const along=Math.min(...control.points.map(p=>dot(p,t))),cross=control.points.map(p=>dot(p,n));
-   const low=Math.min(...cross),high=Math.max(...cross);
+   const along=Math.min(...control.points.map(p=>dot(p,t))),front=Math.max(...control.points.map(p=>dot(p,t))),cross=control.points.map(p=>dot(p,n));
+   const low=Math.min(...cross),high=Math.max(...cross),met=[];
    for(let i=1;i<path.points.length;i++) {
     const a=path.points[i-1],b=path.points[i];
     if((a.level??b.level??1)!==control.level)continue;
     const matches=p=>control.on.some(on=>on.road!=null?p.road===on.road&&p.lane===on.lane:
      p.intersection===on.intersection&&p.junction?.entry===on.approach&&p.junction?.input===on.lane);
     if(!matches(a)&&!matches(b))continue;
-    const start=dot(a,t),end=dot(b,t);if(end<=start||start>along+1e-6||end<along-1e-6)continue;
-    const f=(along-start)/(end-start),p={x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f},across=dot(p,n);
-    if(across<low-1e-6||across>high+1e-6)continue;
-    const distance=path.lengths[i-1]+(path.lengths[i]-path.lengths[i-1])*f;
-    if(!path.controls.some(c=>c.id===control.id&&Math.abs(c.distance-distance)<1e-5))path.controls.push({...control,distance});
+    // Match where the path first meets the painted line's depth, not only
+    // its upstream edge: a bar painted across a mouth begins on the road
+    // before the approach lane, and a lane change can settle on the bar.
+    const start=dot(a,t),end=dot(b,t);if(end<=start||start>front+1e-6||end<along-1e-6)continue;
+    const at=Math.max(along,start),f=(at-start)/(end-start),p={x:a.x+(b.x-a.x)*f,y:a.y+(b.y-a.y)*f},across=dot(p,n);
+    if(across<low-1e-6||across>high+1e-6||met.some(m=>Math.abs(m-at)<=front-along+1e-6))continue;
+    met.push(at);
+    path.controls.push({...control,distance:path.lengths[i-1]+(path.lengths[i]-path.lengths[i-1])*f});
    }
   }
   path.controls.sort((a,b)=>a.distance-b.distance);
@@ -33,8 +36,17 @@
    // A road-to-road merge has no intersection record. A STOP/YIELD line on
    // the feeding lanes (after any earlier junction) governs that merge: the
    // controlled feeder yields to the uncontrolled stream (F.S. 316.123(3)).
-   const candidates=m.junction?.roadMerge?path.controls.filter(c=>c.intersection==null&&c.type!=='signal'&&c.distance>previous&&c.distance<=m.end):
-    path.controls.filter(c=>c.intersection===m.intersection&&c.distance<=m.end&&
+   const join=m.junction?.roadMerge?path.roadEntries?.find(p=>`r:${p.road}:${p.lane}`===m.junction.output&&
+     p.distance>=m.start-1e-6&&p.distance<=m.end+1e-6):null;
+   // Only the feeding lane's upstream control governs this merge. The
+   // envelope also contains receiving pavement: a later yield on that road
+   // must not turn circulating/through traffic into a controlled entrant.
+   // Nor may a long-ago control on an unrelated feeder follow a car forever.
+   // A road signal is a separate gate (simulatorSignals), not a STOP/YIELD
+   // priority: a green feeder still merges by the ordinary rules.
+   const candidates=m.junction?.roadMerge?path.controls.filter(c=>c.intersection==null&&c.type!=='signal'&&c.type!=='roadSignal'&&c.distance>previous&&
+    c.distance<=(join?.distance??m.end)&&c.on.some(on=>`r:${on.road}:${on.lane}`===m.junction.input)):
+    path.controls.filter(c=>c.type!=='roadSignal'&&c.intersection===m.intersection&&c.distance<=m.end&&
     (!c.approach||!m.junction||c.approach===m.junction.entry));
    previous=Math.max(previous,m.end);
    m.control=candidates.find(c=>c.distance>=m.start)??candidates.at(-1);
@@ -60,7 +72,7 @@
   const remaining=Math.max(0,control.distance-car.pathDistance-half(car,ppf));
   return {control,remaining,gap:remaining+(car.driver.jamGap??2)*ppf/.3048,car:{speed:0}};
  }
- const movement=car=>car.path?.movements?.find(m=>m.intersection===car.entryIntersection&&m.end>=car.pathDistance);
+ const movement=car=>car.path?.movements?.find(m=>m.intersection===car.entryIntersection&&m.end+half(car,car.pixelsPerFoot??1)>=car.pathDistance);
  const delta=(a,b)=>((b-a+540)%360)-180;
  const left=m=>{const j=m?.junction;return j&&delta(j.angle+180,j.exitAngle)<-30;};
  // Negative means a proceeds before b. Equal means use actual arrival order.

@@ -147,6 +147,33 @@
   const span=width(car,ppf)*381/214*2;
   return Boolean(m&&car.pathDistance>=m.entry-span&&car.pathDistance<=m.entry+span);
  }
+ // Standalone painted controls can precede an unjoined crossing before the
+ // eventual road merge (hand-built roundabouts). Protect the first physical
+ // crossing group, not every later crossing around the circulation route.
+ function localControl(car,ppf){
+  const half=width(car,ppf)*381/214/2,d=car.pathDistance??0;
+  const windows=car.localWindows?.path===car.path?car.localWindows.values:null;
+  const window=windows?.find(w=>w.end>=d&&w.distance<=d+4*half);
+  const control=windows?window?.control:car.path?.controls?.find(c=>c.intersection==null&&['stop','yield'].includes(c.type)&&
+    c.distance>=d-4*half&&c.distance<=d+4*half);
+  if(!control)return null;
+  const gate=car.localGate,entered=gate?.path===car.path&&gate.id===control.id&&gate.entered;
+  return {control,ids:window?.ids??[control.id],half,distance:window?.distance??control.distance,end:window?.end??control.distance+4*half,
+    geometry:window?.geometry??control,entered:Boolean(entered)};
+ }
+ function admissionLocal(car,other,ppf){
+  const local=localControl(car,ppf);
+  if(car.entryIntersection!=null&&car.entryIntersection===other.entryIntersection&&
+    !local?.ids.includes(Controls.movement(car)?.control?.id))return null;
+  return local;
+ }
+ function admissionOrder(a,b,ppf){
+  if(a.yieldCourtesy?.path===a.path&&a.yieldCourtesy.members.has(b.id))return -1;
+  if(b.yieldCourtesy?.path===b.path&&b.yieldCourtesy.members.has(a.id))return 1;
+  const A=admissionLocal(a,b,ppf),B=admissionLocal(b,a,ppf);
+  if(Boolean(A?.entered)!==Boolean(B?.entered))return A?.entered?-1:1;
+  return Controls.order(a,b);
+ }
  function priority(a,b,ppf=1){
   if(a.entryIntersection!=null&&a.entryIntersection===b.entryIntersection){
    // Numerical clearance for a permission already committed in the local
@@ -156,7 +183,14 @@
   }
   if(a.circulating&&(b.roundaboutPhase==='entry'||b.intersection==null))return -1;
   if(b.circulating&&(a.roundaboutPhase==='entry'||a.intersection==null))return 1;
-  const legal=Controls.order(a,b);if(legal)return legal;
+  const legal=admissionOrder(a,b,ppf);if(legal)return legal;
+  if(a.entryIntersection==null||a.entryIntersection!==b.entryIntersection){
+   const A=localControl(a,ppf),B=localControl(b,ppf);
+   // Accepted bodies clear the local crossing; waiting controlled traffic
+   // yields to the uncontrolled road. Forecasts below cap denied entrants.
+   if(Boolean(A?.entered)!==Boolean(B?.entered))return A?.entered?-1:1;
+   if(Boolean(A)!==Boolean(B))return A?1:-1;
+  }
   if(Boolean(a.laneChange)!==Boolean(b.laneChange))return a.laneChange?1:-1;
   return a.id-b.id;
  }
@@ -195,7 +229,10 @@
  function threat(car,world,desired,acceleration,ppf,leaderId){
   if(!car.path)return null;
   // Bounded numerical forecast, not a measured human reaction/perception time.
-  const horizon=Math.min(8,(car.driver?.headway??1.6)+car.speed/Math.max(acceleration,1e-6)),distance=Math.min(car.path.length-car.pathDistance,Math.max(car.speed,desired)*horizon);
+  const local=localControl(car,ppf);
+  const horizon=local?8:Math.min(8,(car.driver?.headway??1.6)+car.speed/Math.max(acceleration,1e-6)),distance=Math.min(car.path.length-car.pathDistance,Math.max(car.speed,desired)*horizon);
+  const localForecast=local?Gaps.forecast(car,ppf,desired,desiredSpeed,null,
+    Math.min(car.path.length,local.end)):null;
   let best=null;const own0=[],ownPadded=[];
   world.forecast??=scene(world.cars,ppf,new Map(world.cars.map(other=>[other.id,Math.max(0,other.speed)*8])));
   for(const other of world.forecast.query(bounds(car,distance,ppf))){
@@ -215,13 +252,23 @@
    // Active/just-admitted changes and the exact swept-body guard stay visible.
    const pending=other.path?.maneuvers?.find(m=>m.end>other.pathDistance+1e-6&&
     !other.committed?.has?.(m)&&!(other.laneIntent?.road===m.road&&other.laneIntent.from===m.from&&other.laneIntent.to===m.to));
-   const admitted=pending?Math.max(0,pending.start-other.pathDistance):Infinity;
+   const control=localControl(other,ppf);
+   const admitted=Math.min(pending?Math.max(0,pending.start-other.pathDistance):Infinity,
+     control&&!control.entered&&(car.entryIntersection==null||other.entryIntersection!==car.entryIntersection)
+       ?Math.max(0,control.control.distance-other.pathDistance-control.half):Infinity);
    let predictions=world.predictions.get(other.id);
-   if(!predictions||predictions.admitted!==admitted){predictions=[sample(other)];predictions.admitted=admitted;world.predictions.set(other.id,predictions);}
+   if(!predictions||predictions.admitted!==admitted||predictions.local!==Boolean(local)){predictions=[sample(other)];predictions.admitted=admitted;predictions.local=Boolean(local);world.predictions.set(other.id,predictions);}
    const steps=Math.ceil(horizon/.25);let previousOwn=0,previousOther=0;
    for(let n=1;n<=steps;n++){
+    // The bounded local forecast ends once this crossing is clear. Do not
+    // leave a ghost car parked at that endpoint for the rest of the sensing
+    // horizon and yield to traffic that arrives only after it has left.
+    if(localForecast&&previousOwn>=local.end-car.pathDistance-1e-6)break;
     const t=n*.25,accelerating=Math.min(t,Math.max(0,(desired-car.speed)/acceleration));
-    const own=Math.min(distance,car.speed*accelerating+.5*acceleration*accelerating*accelerating+Math.min(car.speed+acceleration*accelerating,desired)*(t-accelerating)),theirs=Math.min(admitted,Math.max(0,other.speed*t));
+    const own=localForecast?Math.min(distance,localForecast.at(t).distance-car.pathDistance):Math.min(distance,car.speed*accelerating+.5*acceleration*accelerating*accelerating+Math.min(car.speed+acceleration*accelerating,desired)*(t-accelerating));
+    const otherAcceleration=(other.driver?.acceleration??.73)*ppf/.3048;
+    const otherTarget=Math.max(other.speed,other.desiredSpeed??desired),ramp=Math.min(t,Math.max(0,(otherTarget-other.speed)/otherAcceleration));
+    const theirs=Math.min(admitted,Math.max(0,local?other.speed*ramp+.5*otherAcceleration*ramp*ramp+otherTarget*(t-ramp):other.speed*t));
     if(other.path&&(other.pathDistance??0)+previousOther>other.path.length)break;
     // Same stream is handled by IDM with the real moving leader speed.
     // Own samples depend only on n: shared by every candidate (same values).
@@ -234,7 +281,12 @@
     if(time!=null){
      const at=previousOwn+(own-previousOwn)*time;
      if(car.intersection!=null&&car.intersection===other.intersection&&sharedStream(car,{...other,pathDistance:(other.pathDistance??0)+previousOther+(theirs-previousOther)*time},car.pathDistance+at,ppf))break;
-     if(!best||at<best.distance)best={car:other,distance:at};break;
+     // Stop with the bumper at the yield line, not at the predicted
+     // contact point with the circulating car. The latter strands a body
+     // across the through lane on a crossing ahead of the merge.
+     const hold=local&&!local.entered&&at+car.pathDistance<=local.end
+       ?Math.min(at,Math.max(0,local.distance-car.pathDistance-local.half)):at;
+     if(!best||hold<best.distance)best={car:other,distance:hold};break;
     }
     previousOwn=own;previousOther=theirs;
    }
@@ -289,9 +341,9 @@
     // stream) may hand this space entirely to following observations.
     if(!am?.junction||am.circle||!bm?.junction||bm.circle||am.junction.input===bm.junction.input)continue;
    }
-   found.push({a:p.d,b:q.d,intersection:p.intersection});
+   found.push({a:p.d,b:q.d,intersection:p.intersection,bodyA:p.body,bodyB:q.body});
   }
-  indexConflicts(found);map.set(kb,found);let reverse=routeConflicts.get(kb);if(!reverse){reverse=new WeakMap();routeConflicts.set(kb,reverse);}reverse.set(ka,indexConflicts(found.map(p=>({a:p.b,b:p.a,intersection:p.intersection}))));return found;
+  indexConflicts(found);map.set(kb,found);let reverse=routeConflicts.get(kb);if(!reverse){reverse=new WeakMap();routeConflicts.set(kb,reverse);}reverse.set(ka,indexConflicts(found.map(p=>({a:p.b,b:p.a,intersection:p.intersection,bodyA:p.bodyB,bodyB:p.bodyA}))));return found;
  }
  const angleSpan=(from,to,direction)=>((direction*(to-from))%(2*Math.PI)+2*Math.PI)%(2*Math.PI);
  // User-requested local-leg observation policy. Gap forecasts use the sampled
@@ -331,7 +383,144 @@
    if(clear+(car.driver?.headway??1.6)>=reach)return true;
   }return false;
  }
+ // Local STOP/YIELD crossing geometry is independent of intersection IDs:
+ // a hand-built circulation road can cross an entry before their lane join.
+ const localRoutePoses=new WeakMap(),localRouteConflicts=new WeakMap();
+ function localPoses(car,ppf){
+  const path=car.path;let poses=localRoutePoses.get(path);if(poses)return poses;
+  poses=[];const step=width(car,ppf)/2;
+  for(let i=1;i<path.points.length;i++)for(let d=path.lengths[i-1];d<path.lengths[i];d+=step){
+   const p=sample(car,d);p.lane=path.points[i-1].lane;poses.push({...p,d,intersection:'local-control',body:box(p,ppf)});
+  }
+  localRoutePoses.set(path,poses);return poses;
+ }
+ function localCrossings(car,other,control,ppf){
+  let byOther=localRouteConflicts.get(car.path);if(!byOther)localRouteConflicts.set(car.path,byOther=new WeakMap());
+  let byControl=byOther.get(other.path);if(!byControl)byOther.set(other.path,byControl=new Map());
+  if(byControl.has(control.id))return byControl.get(control.id);
+  const half=width(car,ppf)*381/214/2,others=localPoses(other,ppf),grid=poseGrid(others),records=[];
+  for(const p of localPoses(car,ppf)){
+   if(p.d<(control.windowStart??control.distance-half)||p.d>(control.windowEnd??control.distance+4*half))continue;
+   for(const i of grid.near(p)){const q=others[i];
+    if(p.road!=null&&p.road===q.road&&p.lane===q.lane)continue;
+    if(p.level!==q.level||Math.hypot(p.x-q.x,p.y-q.y)>p.body.half+q.body.half||!overlapBoxes(p.body,q.body))continue;
+    // Parallel following is handled by IDM/shared branch observations.
+    if(Math.cos((p.angle-q.angle)*Math.PI/180)>.9)continue;
+    records.push({a:p.d,b:q.d,bodyA:p.body});
+   }
+  }
+  byControl.set(control.id,records);return records;
+ }
+ // Resolve the first physical crossing group from immutable legal route
+ // geometry, independent of which cars happen to be present this frame. A
+ // set-back line must retain clearance until the rear leaves that group, but
+ // must not reserve unrelated crossings later around the circulation loop.
+ const controlWindows=new WeakMap();
+ function crossingWindows(car,ppf,catalog){
+  if(!catalog?.length)return null;
+  let cached=controlWindows.get(car.path);if(cached?.catalog===catalog)return cached;
+  const half=width(car,ppf)*381/214/2,values=[];
+  for(const control of car.path.controls??[]){
+   if(control.intersection!=null||!['stop','yield'].includes(control.type))continue;
+   const search={...control,id:control.id+':crossing-window',windowStart:control.distance-4*half,windowEnd:control.distance+12*half};
+   const stations=[];
+   for(const other of catalog)if(other.path)for(const record of localCrossings(car,other,search,ppf))stations.push(record.a);
+   stations.sort((a,b)=>a-b);
+   const groups=[];
+   for(const at of stations){const last=groups.at(-1);if(last&&at-last.end<=2*half)last.end=at;else groups.push({start:at,end:at});}
+   const group=groups.find(g=>g.end>=control.distance-half);
+   const distance=group?Math.min(control.distance,group.start):control.distance;
+   const end=group?group.end+half:control.distance+4*half;
+   values.push({control,ids:[control.id],distance,end});
+  }
+  // Nearby yield lines can govern one continuous crossing area. Treat their
+  // overlapping windows as one admission; switching to a second line while
+  // the body is still crossing must not discard the first accepted gap.
+  const merged=[];
+  for(const value of values){
+   const last=merged.at(-1);
+   if(last&&last.control.type==='yield'&&value.control.type==='yield'&&value.distance-half<=last.end){
+    last.end=Math.max(last.end,value.end);last.ids.push(...value.ids);
+   }else merged.push({...value});
+  }
+  for(const value of merged)value.geometry={...value.control,windowStart:value.distance-half,windowEnd:value.end};
+  cached={path:car.path,catalog,values:merged};controlWindows.set(car.path,cached);return cached;
+ }
+ // A stopped yield dependency is not physical occupation. As at all-way
+ // STOP courtesy, release one clear movement in a stationary cycle while the
+ // others remain held. Full stationary-body sweeps and time-varying outsider
+ // forecasts must be clear; moving traffic and mandatory stops still govern.
+ function releaseYieldCycles(cars,obstacles,observations,ppf,time,prediction){
+  const byId=new Map(cars.map(c=>[c.id,c])),locked=new Set();
+  const holdMembers=car=>{
+   const turn=car.yieldCourtesy;if(!turn)return;
+   locked.add(car.id);for(const id of turn.members){locked.add(id);const other=byId.get(id);if(!other)continue;
+    obstacles.set(id,{car:{id:car.id,speed:0},gap:(other.driver?.jamGap??2)*ppf/.3048});
+   }
+   const own=obstacles.get(car.id);if(own&&turn.members.has(own.car.id))obstacles.delete(car.id);
+   if(car.conflict&&turn.members.has(car.conflict.id))car.conflict=null;
+   car.reservation=true;
+  };
+  for(const car of cars){const turn=car.yieldCourtesy;
+   if(turn&&(turn.path!==car.path||car.pathDistance>=turn.end))delete car.yieldCourtesy;
+   holdMembers(car);
+  }
+  const next=new Map();
+  for(const car of cars){if(car.speed>.01*ppf||locked.has(car.id))continue;
+   const waiting=obstacles.get(car.id),lead=observations.get(car.id);
+   const target=waiting&&(!lead||waiting.gap<lead.gap)?waiting.car:lead?.car;
+   if(target&&byId.has(target.id)&&byId.get(target.id).speed<=.01*ppf)next.set(car.id,target.id);
+  }
+  const checked=new Set();let released=0;
+  for(const start of next.keys()){
+   if(checked.has(start))continue;
+   const chain=[],seen=new Map();let id=start;
+   while(next.has(id)&&!seen.has(id)&&!checked.has(id)){seen.set(id,chain.length);chain.push(id);id=next.get(id);}
+   chain.forEach(id=>checked.add(id));if(!seen.has(id))continue;
+   const group=chain.slice(seen.get(id)).map(id=>byId.get(id)),ids=new Set(group.map(c=>c.id));
+   if(group.length<2||group.some(c=>locked.has(c.id)))continue;
+   const choices=group.filter(c=>Controls.movement(c)?.junction?.roadMerge&&Controls.ready(c,Controls.movement(c))&&
+     (!c.signalControl||c.signalControl.allowed)&&(c.courtesyRetryAt??0)<=time)
+    .sort((a,b)=>Controls.order(a,b)||((a.entryRequestedAt??Infinity)-(b.entryRequestedAt??Infinity))||a.id-b.id);
+   for(const car of choices){
+    car.courtesyRetryAt=time+.2;
+    const m=Controls.movement(car),local=localControl(car,ppf),half=width(car,ppf)*381/214/2;
+    const end=Math.min(car.path.length,Math.max(car.pathDistance+half,local?.end??m.end)+half),travel=end-car.pathDistance;
+    if(car.path.controls?.some(c=>c.type==='stop'&&!car.stops?.has(c.marking)&&c.distance>=car.pathDistance&&c.distance<=end))continue;
+    // A release cannot pass through any actual body, even a cycle member.
+    if(cars.some(other=>other!==car&&contact(car,travel,other,0,ppf)!=null))continue;
+    const own=prediction(car),clear=own(end);if(!Number.isFinite(clear))continue;
+    let unsafe=false;
+    for(const other of cars){
+     if(other===car||ids.has(other.id)||other.level!==car.level)continue;
+     const theirs=prediction(other),pending=other.path?.controls?.find(c=>['stop','yield'].includes(c.type)&&
+       c.distance>=other.pathDistance+width(other,ppf)*381/214/2&&!localControl(other,ppf)?.entered&&!other.reservation);
+     const cap=pending?pending.distance-width(other,ppf)*381/214/2:Infinity;
+     let a0=car.pathDistance,b0=other.pathDistance;
+     for(let t=.25;t<=clear+.25;t+=.25){
+      const a1=Math.min(end,own.at(t).distance),b1=Math.min(cap,theirs.at(t).distance);
+      const A={...car,...sample(car,a0),pathDistance:a0},B={...other,...sample(other,b0),pathDistance:b0};
+      if(contact(A,a1-a0,B,Math.max(0,b1-b0),ppf)!=null){unsafe=true;break;}a0=a1;b0=b1;
+     }
+     if(unsafe)break;
+    }
+    if(unsafe)continue;
+    car.yieldCourtesy={path:car.path,members:new Set([...ids].filter(id=>id!==car.id)),end,time};
+    holdMembers(car);released++;break;
+   }
+  }
+  return released;
+ }
  function reservations(cars,ppf,deceleration,time,acceleration=.73*ppf/.3048,desired=Infinity,observations=new Map(),catalog=null,step=1/30){
+  // Freeze physical entry state before arbitration. A provisional permission
+  // issued later in this pass must not become an entered claim merely because
+  // a waiting bumper is a few numerical millimetres beyond its painted line.
+  for(const car of cars){
+   car.localWindows=crossingWindows(car,ppf,catalog);
+   const local=localControl(car,ppf),gate=car.localGate;
+   if(local&&gate?.path===car.path&&gate.id===local.control.id&&gate.granted&&
+     car.pathDistance+local.half>local.distance+.01*ppf)gate.entered=true;
+  }
   const claims=[],obstacles=new Map(),requests=[],forecasts=new Map();
   const prediction=car=>{
    if(!forecasts.has(car)){const free=desired*(car.driver?.speedFactor??1),a=(car.driver?.acceleration??.73)*ppf/.3048;
@@ -340,6 +529,13 @@
    return forecasts.get(car);
   };
   const clearance=(car,distance)=>prediction(car)(distance);
+  const follows=(other,car)=>{
+   const seen=new Set();
+   for(let next=observations.get(other.id)?.car;next&&!seen.has(next.id);next=observations.get(next.id)?.car){
+    if(next.id===car.id)return true;seen.add(next.id);
+   }
+   return false;
+  };
   const receivingGap=(car,other,own,opposing)=>{
    if(!own?.junction||!opposing?.junction||own.junction.output!==opposing.junction.output)return false;
    const receiving=(car,m)=>car.path.roadEntries?.find(p=>m.junction.roadMerge
@@ -347,22 +543,28 @@
      : p.distance>=m.end-1e-5);
    const join=receiving(car,own),otherJoin=receiving(other,opposing);
    if(!join||!otherJoin||join.road!==otherJoin.road||join.lane!==otherJoin.lane||join.direction!==otherJoin.direction)return false;
+   const otherHalf=width(other,ppf)*381/214/2;
+   if(other.pathDistance+otherHalf<otherJoin.distance&&observations.has(other.id)&&
+     !Number.isFinite(prediction(other)(otherJoin.distance-otherHalf)))return false;
    const forecast=prediction(car),start=forecast(Math.max(car.pathDistance,join.distance-width(car,ppf)*381/214/2));if(!Number.isFinite(start))return true;
    const ppm=ppf/.3048,p=other.driver??{},a=(p.acceleration??.73)*ppm,b=(p.deceleration??1.67)*ppm,cap=Math.max(other.speed,desired*(p.speedFactor??1));
-   const ramp=Math.max(0,(cap-other.speed)/a),ownA=(car.driver?.acceleration??.73)*ppm;
+   const ownA=(car.driver?.acceleration??.73)*ppm;
    const until=Math.min(60,start+Math.max(cap,desired*(car.driver?.speedFactor??1))/ownA+(p.headway??1.6));
    for(let t=start;t<=until;t+=.25){
     const mine=forecast.at(t);if(mine.distance>=car.path.length-1e-6)break;
-    const accelerating=Math.min(t,ramp),speed=other.speed+a*accelerating,travel=other.speed*accelerating+.5*a*accelerating*accelerating+cap*(t-accelerating);
-    const otherStation=(other.pathDistance+travel-otherJoin.distance)*join.direction+otherJoin.station,ownStation=(mine.distance-join.distance)*join.direction+join.station;
+    const theirs=prediction(other).at(t),observedTravel=theirs.distance-other.pathDistance;
+    const otherStation=(other.pathDistance+observedTravel-otherJoin.distance)*join.direction+otherJoin.station,ownStation=(mine.distance-join.distance)*join.direction+join.station;
     const delta=(ownStation-otherStation)*join.direction;if(delta<0)continue;
     const gap=delta-(width(car,ppf)+width(other,ppf))*381/214/2;
-    const wanted=(p.jamGap??2)*ppm+Math.max(0,speed*(p.headway??1.6)+speed*(speed-mine.speed)/(2*Math.sqrt(a*b)));
-    const response=a*(1-(speed/cap)**(p.exponent??4)-(wanted/Math.max(.001*ppm,gap))**2);
+    const observedSpeed=theirs.speed;
+    const wanted=(p.jamGap??2)*ppm+Math.max(0,observedSpeed*(p.headway??1.6)+observedSpeed*(observedSpeed-mine.speed)/(2*Math.sqrt(a*b)));
+    const response=a*(1-(observedSpeed/cap)**(p.exponent??4)-(wanted/Math.max(.001*ppm,gap))**2);
     if(gap<=0||response< -b)return true;
-    // Once the entering car has substantially reached its own cruise target,
-    // later differences in desired speed are ordinary following, not a merge.
-    if(t>start+(p.headway??1.6)&&mine.speed>=desired*(car.driver?.speedFactor??1)*.95)break;
+    // Once the local merge is clear, ordinary following handles later speed
+    // differences. Tight circulation curves may never reach global cruise.
+    // Keep both forecasts on their actual curvature/speed-zone constraints.
+    if(mine.distance>=join.distance+2*width(car,ppf)*381/214||
+      t>start+(p.headway??1.6)&&mine.speed>=desired*(car.driver?.speedFactor??1)*.95)break;
    }return false;
   };
   for(const car of cars){
@@ -377,18 +579,33 @@
    // conflicting lane; it must not reserve every opposing lane at the mouth.
    let crossing=Infinity;
    if(movement.junction&&!movement.circle)for(const other of catalog?.length?catalog:cars){
-    if(other===car||other.entryIntersection!==movement.intersection||Controls.order(car,other)<=0)continue;
-    const om=Controls.movement(other);if(!om)continue;
+    if(other===car||other.entryIntersection!==movement.intersection||
+      !movement.junction.roadMerge&&admissionOrder(car,other,ppf)<=0)continue;
+    const om=Controls.movement(other);if(!om||movement.junction.roadMerge&&om.junction?.input===movement.junction.input)continue;
     const index=conflicts(car,other,ppf).index.get(movement.intersection);if(!index)continue;
     for(const record of index.records)if(catalog?.length||record.a+half>=car.pathDistance&&record.b+width(other,ppf)*381/214/2>=other.pathDistance){crossing=Math.min(crossing,record.a);break;}
+   }
+   // A committed car keeps the rest of its actual path even against a car
+   // with priority: waiting inside it would block that car and then wait for it.
+   if(movement.junction&&!movement.circle&&!movement.roundabout&&!movement.junction.roadMerge)for(const other of cars){
+    if(other===car||!other.entryCommitted||!other.path||other.entryIntersection!==movement.intersection||follows(other,car))continue;
+    const om=Controls.movement(other);if(!om?.junction||om.junction.entry===movement.junction.entry&&om.junction.input===movement.junction.input)continue;
+    const index=conflicts(car,other,ppf).index.get(movement.intersection);if(!index)continue;
+    for(const record of index.records)if(record.a+half>=car.pathDistance&&record.b+width(other,ppf)*381/214/2>=other.pathDistance){crossing=Math.min(crossing,record.a);break;}
    }
    // A STOP entrant accepts its crossing gap at the painted bar. Once its
    // bumper passes that bar on an accepted turn, preserve that turn while it
    // accelerates across a wide/divided approach. Re-arbitrating at an interior
    // conflict point let later arrivals interrupt a driver already proceeding.
-   const stoppedEntry=movement.control?.type==='stop';
-   const conflictLine=stoppedEntry?movement.entry:Number.isFinite(crossing)?Math.max(movement.entry,
-     movement.junction?.roadMerge?crossing-half:crossing-width(car,ppf)/2+half):movement.entry;
+   const controlledEntry=movement.control?.type==='stop';
+   const join=movement.junction?.roadMerge?car.path.roadEntries?.find(p=>`r:${p.road}:${p.lane}`===movement.junction.output&&
+     p.distance>=movement.start-1e-6&&p.distance<=movement.end+1e-6):null;
+   // The merge envelope is sensing space, not the physical point of no return.
+   // Through traffic must recheck permission until its actual conflict/join;
+   // committing at the upstream envelope stranded accepted yield entrants.
+   const boundary=join?.distance??movement.entry;
+   const conflictLine=controlledEntry?movement.entry:Number.isFinite(crossing)?Math.max(movement.entry,
+     movement.junction?.roadMerge?crossing-half:crossing-width(car,ppf)/2+half):boundary;
    const hold=movement.control&&car.pathDistance+half<=movement.entry+1e-6?movement.entry:conflictLine;
    const distance=hold-car.pathDistance;
    car.entryETA=distance/Math.max(car.speed,ppf);
@@ -406,20 +623,20 @@
    car.entryHold=hold;car.entryConflictLine=conflictLine;
    // A bumper resting exactly at the hold is still waiting. The 0.01-ft
    // tolerance prevents numerical creep from turning that wait into priority.
-   car.entryCommitted=Boolean(car.reservation&&(movement.junction&&!movement.circle?car.pathDistance+half>conflictLine+.01*ppf:car.pathDistance+half+stop>=conflictLine));
-   if(car.entryCommitted){claims.push(car);continue;}
+   car.entryCommitted=Boolean((car.reservation||movement.junction?.roadMerge&&car.entryCommitted)&&(movement.junction&&!movement.circle?car.pathDistance+half>conflictLine+.01*ppf:car.pathDistance+half+stop>=conflictLine));
+   if(car.entryCommitted){car.reservation=true;claims.push(car);continue;}
    delete car.reservation;
    if(car.entryRequestedAt==null&&distance>car.speed*car.speed/(2*((car.driver?.deceleration??1.67)*ppf/.3048))+car.speed*(car.driver?.headway??1.6)+2*half)continue;
    car.entryRequestedAt??=time;
    requests.push({car,start:hold,eta:distance/Math.max(car.speed,ppf),half});
   }
-  requests.sort((a,b)=>Controls.order(a.car,b.car)||
+  requests.sort((a,b)=>admissionOrder(a.car,b.car,ppf)||
    (Controls.movement(a.car)?.junction&&!Controls.movement(a.car)?.circle&&Controls.movement(b.car)?.junction&&!Controls.movement(b.car)?.circle?a.eta-b.eta:0)||
    (a.car.entryRequestedAt-b.car.entryRequestedAt)||a.eta-b.eta||a.car.id-b.car.id);
   const blocked=(a,b)=>{
-   if(a===b)return false;
+   if(a===b||follows(b,a))return false;
    if(a.entryIntersection!==b.entryIntersection)return false;
-   const movement=a.path.movements.find(m=>m.intersection===a.entryIntersection&&m.end>=a.pathDistance);
+   const movement=Controls.movement(a);
    if(movement?.roundabout)return entryConflict(a,b,movement,ppf,observations);
    const am=Controls.movement(a),bm=Controls.movement(b);
    // Cars sharing an incoming lane form one following stream, including a
@@ -427,31 +644,45 @@
    // a turn is not a red signal at the mouth for the rest of that stream.
    if(am?.junction&&!am.circle&&bm?.junction&&!bm.circle&&am.junction.entry===bm.junction.entry&&am.junction.input===bm.junction.input)return false;
    const index=conflicts(a,b,ppf).index.get(a.entryIntersection);if(!index)return false;
+   const localA=admissionLocal(a,b,ppf),localB=admissionLocal(b,a,ppf);
+   if(localA?.entered&&!localB?.entered){
+    const ah=width(a,ppf)*381/214/2,bh=width(b,ppf)*381/214/2;
+    return index.records.some(r=>r.a+ah>=a.pathDistance&&overlapBoxes(r.bodyA,box(b,ppf)));
+   }
+   if(localB?.entered&&!localA?.entered){
+    const ah=width(a,ppf)*381/214/2,bh=width(b,ppf)*381/214/2;
+    const alreadyCrossing=index.records.some(r=>r.b+bh>=b.pathDistance&&overlapBoxes(r.bodyB,box(a,ppf)));
+    if(alreadyCrossing&&contact(a,Math.max(0,Math.min(a.path.length,movement.end+ah)-a.pathDistance),b,0,ppf)==null)return false;
+   }
    const ordinary=Boolean(movement?.junction&&!movement.circle);
-   if(ordinary&&Controls.order(a,b)<0&&!b.entryCommitted)return false;
+   if(ordinary&&admissionOrder(a,b,ppf)<0&&!b.entryCommitted)return false;
    // At an all-way STOP, a later stopped driver cannot take an incompatible
    // turn first just because a divided approach places their conflict closer.
    // Keep the first stopped driver's turn until admitted; disjoint movements
    // still proceed together, and entered traffic clears by its actual body.
-   if(am?.allWayStop&&bm?.allWayStop&&!b.entryCommitted&&Controls.ready(b,bm)&&Controls.order(a,b)>0){
+   if(am?.allWayStop&&bm?.allWayStop&&!b.entryCommitted&&Controls.ready(b,bm)&&admissionOrder(a,b,ppf)>0){
     const ah=width(a,ppf)*381/214/2,bh=width(b,ppf)*381/214/2;
     if(index.records.some(r=>r.a+ah>=a.pathDistance&&r.b+bh>=b.pathDistance))return true;
    }
    if(ordinary&&receivingGap(a,b,am,bm))return true;
-   if(ordinary||movement?.control||Controls.order(a,b)>0) {
+   if(ordinary||movement?.control||admissionOrder(a,b,ppf)>0) {
     const ah=width(a,ppf)*381/214/2,bh=width(b,ppf)*381/214/2;
     const accelerationFor=c=>(c.driver?.acceleration??.73)*ppf/.3048;
     for(const record of index.records) {
      if(record.a+ah<a.pathDistance||record.b+bh<b.pathDistance)continue;
      const ownEnter=arrival(record.a-ah-a.pathDistance,a.speed,accelerationFor(a),ordinary?desired*(a.driver?.speedFactor??1):a.entrySpeed);
      const ownClear=ordinary?clearance(a,record.a+ah):arrival(record.a+ah-a.pathDistance,a.speed,accelerationFor(a),a.entrySpeed);
-     const otherEnter=arrival(record.b-bh-b.pathDistance,b.speed,accelerationFor(b),ordinary?desired*(b.driver?.speedFactor??1):b.entrySpeed);
+     // A queue behind a stopped leader cannot accelerate through that
+     // leader to claim this crossing. Keep the accelerating bound for free
+     // traffic, and the actual following forecast for constrained arrivals.
+     const otherEnter=ordinary&&observations.has(b.id)?prediction(b)(record.b-bh):
+       arrival(record.b-bh-b.pathDistance,b.speed,accelerationFor(b),ordinary?desired*(b.driver?.speedFactor??1):b.entrySpeed);
      const otherClear=ordinary?clearance(b,record.b+bh):arrival(record.b+bh-b.pathDistance,b.speed,accelerationFor(b),b.entrySpeed);
      const constrained=observations.get(b.id)||b.situation?.collision!=null;
      // Use the same margin from either direction: accepting with the turner
      // alone and rejecting with the through driver creates a false hard stop.
      const margin=Math.max(a.driver?.headway??1.6,b.driver?.headway??1.6);
-     if(ownEnter<otherClear+margin&&ownClear+margin>otherEnter||constrained&&record.b-bh<=b.pathDistance)return true;
+     if(ownEnter<otherClear+margin&&ownClear+margin>otherEnter||constrained&&overlapBoxes(record.bodyA,box(b,ppf)))return true;
     }
     return false;
    }
@@ -471,10 +702,30 @@
    for(const other of cars){
     if(other===car||!other.path||other.entryIntersection===car.entryIntersection||other.signalControl&&!other.signalControl.allowed)continue;
     const target=other.path.movements?.find(x=>x.intersection===car.entryIntersection&&x.end>=other.pathDistance);if(!target)continue;
-    if(other.path.movements.some(x=>x!==target&&!x.junction?.roadMerge&&x.start<target.start&&x.end>=other.pathDistance&&other.pathDistance<x.entry))continue;
+    // An intervening yield/merge is also an admission boundary. A car
+    // still waiting before it cannot claim a later merge as future through
+    // traffic. Once its bumper enters, continue observing it downstream.
+    const half=width(other,ppf)*381/214/2;
+    if(other.path.movements.some(x=>x!==target&&x.start<target.start&&x.end>=other.pathDistance&&
+      (x.junction?.roadMerge?other.pathDistance+half<=x.entry+1e-6:other.pathDistance<x.entry)))continue;
     const view=Object.create(other);view.entryIntersection=car.entryIntersection;view.reservation=undefined;view.entryCommitted=false;
-    if(Controls.order(car,view)>0&&blocked(car,view))return other;
+    if(admissionOrder(car,view,ppf)>0&&blocked(car,view))return other;
    }return null;
+  };
+  // Priority never grants crossing space another body physically occupies.
+  // A turner waiting inside an ordinary intersection (even an unadmitted one;
+  // only bodies inside the junction are tested)
+  // must clear first; admitting a car into its body leaves both waiting on
+  // each other indefinitely. Same-stream and following cars use IDM instead;
+  // two bodies already in each other's paths keep ordinary priority.
+  const occupied=(a,b)=>{
+   if(a===b||b.intersection==null||b.intersection!==a.entryIntersection||a.entryIntersection!==b.entryIntersection||(a.level??1)!==(b.level??1)||follows(b,a))return false;
+   const am=Controls.movement(a),bm=Controls.movement(b);
+   if(!am?.junction||am.circle||am.roundabout||am.junction.roadMerge||am.junction.roadSplit)return false;
+   if(bm?.junction&&am.junction.entry===bm.junction.entry&&am.junction.input===bm.junction.input)return false;
+   const index=conflicts(a,b,ppf).index.get(a.entryIntersection);if(!index)return false;
+   const ah=width(a,ppf)*381/214/2,body=box(b,ppf);
+   return index.records.some(r=>r.a+ah>=a.pathDistance&&overlapBoxes(r.bodyA,body));
   };
   const courtesy=Controls.courtesy(requests.map(r=>r.car),blocked);
   for(const request of requests){const {car}=request;
@@ -497,10 +748,91 @@
    // A denied entrant occupies no crossing space. Let another entrance use a
    // clear movement even when its eventual route crosses that waiting car's.
    const other=claims.find(other=>blocked(car,other))??cars.find(other=>other!==car&&other.entryIntersection===car.entryIntersection&&
-    !courtesy.get(car.id)?.has(other.id)&&Controls.order(car,other)>0&&Controls.ready(other,Controls.movement(other)??{})&&blocked(car,other))??upstream(car);
+    !courtesy.get(car.id)?.has(other.id)&&admissionOrder(car,other,ppf)>0&&Controls.ready(other,Controls.movement(other)??{})&&blocked(car,other))??
+    cars.find(other=>other.path&&occupied(car,other)&&!occupied(other,car))??upstream(car);
    if(other){obstacles.set(car.id,{car:{id:other.id,speed:0},gap:Math.max(0,request.start-car.pathDistance-request.half)+(Controls.movement(car)?.control||Controls.movement(car)?.junction&&!Controls.movement(car)?.circle?(car.driver?.jamGap??2)*ppf/.3048:0)});}
    else {car.reservation=true;claims.push(car);}
-  }return obstacles;
+  }
+  for(const car of cars){
+   const local=localControl(car,ppf);if(!local){delete car.localGate;continue;}
+   const control=local.control;
+   car.localGate={path:car.path,id:control.id,granted:Boolean(local.entered),entered:Boolean(local.entered)};
+   if(local.entered){
+    // Retain an accepted crossing until the rear clears. Other roads need a
+    // body-clear hold before this crossing, not a last-moment contact stop
+    // that leaves two noses wedged together on different junction IDs.
+    for(const other of cars){
+     if(other===car||!other.path||other.level!==car.level||follows(other,car)||priority(car,other,ppf)>=0)continue;
+     // A previous line can still protect its geometric crossing, but it must
+     // not override the next line's lane-join priority at this same merge.
+     if(car.entryIntersection!=null&&car.entryIntersection===other.entryIntersection&&
+       !local.ids.includes(Controls.movement(car)?.control?.id))continue;
+     const bh=width(other,ppf)*381/214/2;
+     const records=localCrossings(car,other,local.geometry,ppf).filter(r=>r.a+local.half>=car.pathDistance&&r.b+bh>=other.pathDistance);
+     const occupied=records.filter(r=>overlapBoxes(r.bodyA,box(other,ppf)));
+     if(occupied.length){
+      // Let a body already in the crossing finish; do not hold it at a
+      // later conflict while it is physically blocking this accepted turn.
+      const hold=Math.min(...occupied.map(r=>r.a))-local.half;
+      if(car.pathDistance<=hold+1e-6){
+       const gap=Math.max(0,hold-car.pathDistance)+(car.driver?.jamGap??2)*ppf/.3048;
+       if(!obstacles.has(car.id)||gap<obstacles.get(car.id).gap)obstacles.set(car.id,{car:{id:other.id,speed:0},gap});
+      }
+      continue;
+     }
+     const crossing=Math.min(...records.map(r=>r.b));if(!Number.isFinite(crossing))continue;
+     const hold=crossing-bh;
+     if(other.pathDistance>hold+1e-6)continue; // already crossing: let its actual body clear
+     const gap=Math.max(0,hold-other.pathDistance)+(other.driver?.jamGap??2)*ppf/.3048;
+     if(!obstacles.has(other.id)||gap<obstacles.get(other.id).gap)obstacles.set(other.id,{car:{id:car.id,speed:0},gap});
+     delete other.reservation;
+    }
+    continue;
+   }
+   // Painted-line admission supplements the lane join with the actual
+   // same-level crossing area, including crossings before that join.
+   const own=prediction(car),half=local.half;
+   let blocker=observations.has(car.id)&&!Number.isFinite(own(Math.min(car.path.length,local.end)))?observations.get(car.id).car:null;
+   for(const other of cars){
+    if(blocker)break;
+    if(other===car||!other.path||other.level!==car.level||follows(other,car))continue;
+    const bh=width(other,ppf)*381/214/2;
+    for(const record of localCrossings(car,other,local.geometry,ppf)){
+     if(record.a+half<car.pathDistance||record.b+bh<other.pathDistance)continue;
+     const occupied=overlapBoxes(record.bodyA,box(other,ppf));
+     if(!occupied){
+      // Do not claim future traffic through an earlier unentered control.
+      const before=other.path.controls?.find(c=>['stop','yield'].includes(c.type)&&
+        c.distance>=other.pathDistance+bh-1e-6&&c.distance<record.b-bh);
+      if(before&&(record.b-before.distance>4*bh||priority(car,other,ppf)<0))continue;
+      if(other.signalControl&&!other.signalControl.allowed)continue;
+      if(priority(car,other,ppf)<0)continue;
+     }
+     if(!occupied&&observations.has(other.id)&&!Number.isFinite(prediction(other)(record.b-bh)))continue;
+     const mineIn=own(record.a-half),mineOut=own(record.a+half);
+     const theirIn=arrival(record.b-bh-other.pathDistance,other.speed,
+       (other.driver?.acceleration??.73)*ppf/.3048,desired*(other.driver?.speedFactor??1));
+     const theirOut=clearance(other,record.b+bh),margin=Math.max(car.driver?.headway??1.6,other.driver?.headway??1.6);
+     if(occupied||mineIn<theirOut+margin&&mineOut+margin>theirIn){blocker=other;break;}
+    }
+    if(blocker)break;
+   }
+   if(blocker){
+    const gap=Math.max(0,local.distance-car.pathDistance-half)+(car.driver?.jamGap??2)*ppf/.3048;
+    if(!obstacles.has(car.id)||gap<obstacles.get(car.id).gap)obstacles.set(car.id,{car:{id:blocker.id,speed:0},gap});
+    delete car.reservation;car.localGate.granted=false;
+   } else {
+    // A later crossing can impose a distant hold on this same route. That
+    // hold does not deny the gap at the current yield line: otherwise a car
+    // can drive through this clear crossing without retaining its admission,
+    // then relinquish priority while its body is still across the stream.
+    const hold=obstacles.get(car.id),jam=(car.driver?.jamGap??2)*ppf/.3048;
+    const admitted=!hold||hold.gap-jam>=local.end-car.pathDistance;
+    car.localGate.granted=admitted&&(control.type!=='stop'||car.stops?.has(control.marking));
+   }
+  }
+  releaseYieldCycles(cars,obstacles,observations,ppf,time,prediction);
+  return obstacles;
  }
  function resolve(updates,ppf){
   const byId=new Map(updates.map(u=>[u.car.id,u])),travels=new Map(updates.map(u=>[u.car.id,u.travel])),world=scene(updates.map(u=>u.car),ppf,travels),pairs=[];
@@ -537,7 +869,7 @@
    if(!changed)break;
   }return interventions;
  }
- const api={width,sample,box,overlap,swept,contact,bounds,scene,priority,desiredSpeed,sharedStream,threat,reservations,resolve};
+ const api={width,sample,box,overlap,swept,contact,bounds,scene,priority,desiredSpeed,sharedStream,threat,reservations,releaseYieldCycles,resolve};
  (globalThis.StripeMaker??={}).simulatorCollisions=api;
  if(typeof module!=='undefined')module.exports=api;
 })();

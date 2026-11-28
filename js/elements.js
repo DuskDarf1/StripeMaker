@@ -18,6 +18,10 @@
   const LINE_INCHES = 6;              // edge lines, lane lines, and centerlines
   const DOUBLE_GAP_INCHES = 4;        // gap between double solid lines
   const PAVEMENT_MARGIN_INCHES = 8;   // edge of traveled way to edge of pavement
+  // Shoulders (road.shoulders = { left, right, surface }, feet) are paved
+  // beyond that margin on the road's own left/right outer edge. Editable
+  // layout widths, not prescribed dimensions.
+  const MAX_SHOULDER_FEET = 30;
   const YELLOW = "#ffc72c";
   const WHITE = "#ffffff";
   const MAX_LANES = 999;
@@ -63,14 +67,15 @@
   const SEPARATION_SPACING = [[30, 10], [40, 20], [45, 30], [Infinity, 40]];  // [up to mph, Y ft]
   const MIN_GORE_SPACING_FEET = 10;
   const MAX_GORE_SPACING_FEET = 40;
-  const GORE_ICON_PIXELS = 26;        // gore icons rest this far along from the gore point
+  const GORE_ICON_PIXELS = 26;
+  const NOSE_HANDLE_PIXELS = 28;      // a sharp median nose's handle sits this far inside its tip, clear of the point        // gore icons rest this far along from the gore point
   // Medians, FDOT Design Manual 210.3. Grass medians are turf; concrete medians are
   // raised and curbed (Standard Plans Index 520-001, Type F curb, 6" top drawn at
   // the median's edge); painted medians carry the 711-001 sheet 8 traffic
   // separation markings: a 6" yellow line 10" inside the road's yellow edge line
   // (a double yellow) and 18" yellow diagonals at 45°, spaced Y by posted speed.
   const MEDIAN_TYPES = { grass: "Grass", concrete: "Concrete", painted: "Painted" };
-  const GRASS = "#5e7f3c";
+  const GRASS = "#00d906";
   const CONCRETE = "#bdbbb4";
   const CURB = "#dedcd5";
   const CURB_INCHES = 6;
@@ -86,7 +91,9 @@
     const standaloneBikeTypeInput=document.getElementById("standaloneBikeType");
     let standaloneBikeType='bike';
     const elementToAdd=document.getElementById('elementToAdd'),addElement=document.getElementById('addElement');
-    const elementCommands={road:'addRoad',median:'addMedian',bike:'addStandaloneBikeLane',track:'addStandaloneBikeLane',roadBike:'addBikeLane',roadTrack:'addBikeTrack',match:'openMatchLines'};
+    const addSidewalkButton=document.getElementById('addSidewalk');
+    const sidewalkTypeInput=document.getElementById('sidewalkType'),sidewalkWidthInput=document.getElementById('sidewalkWidth');
+    const elementCommands={road:'addRoad',median:'addMedian',pavement:'addPavement',sidewalk:'addSidewalk',bike:'addStandaloneBikeLane',track:'addStandaloneBikeLane',roadBike:'addBikeLane',roadTrack:'addBikeTrack',match:'openMatchLines'};
     function updateAddElement(){
       for(const option of elementToAdd.options)option.disabled=Boolean(document.getElementById(elementCommands[option.value]).disabled);
       const command=document.getElementById(elementCommands[elementToAdd.value]);
@@ -118,7 +125,13 @@
     const goreSpacingValue = document.getElementById("goreSpacingValue");
     const goreLength = document.getElementById("goreLength");
     const addMedianButton = document.getElementById("addMedian");
+    // Additional pavement (U-turn loons, widenings): an unpainted flush median
+    // marked `drivable`, so it shares median editing (Bézier points, snapping,
+    // anchors) and intersection movements may route over it.
+    const addPavementButton = document.getElementById("addPavement");
+    const isPavement = median => Boolean(median?.drivable);
     const medianFields = document.getElementById("medianFields");
+    const medianNoseFields = document.getElementById("medianNoses");
     const medianTitle = document.getElementById("medianTitle");
     const medianType = document.getElementById("medianType");
     const paintedFields = document.getElementById("paintedFields");
@@ -127,7 +140,21 @@
     const medianSpacing = document.getElementById("medianSpacing");
     const medianSpacingValue = document.getElementById("medianSpacingValue");
     const medianState = document.getElementById("medianState");
-    const defaults = { perLaneWidths: false, lanes: 1, laneWidth: 12, opposite: 0, median: 0, medianType: "grass", medianSpacing: MEDIAN_SPACING_FEET, medianColor: "yellow", medianLean: "right", bufferedBike: true };
+    // Default widths: FDM 222.2.1.1 Table 222.2.1 (January 1, 2027) gives a
+    // 6 ft standard sidewalk for C2T, C3 and C4 (5 ft C1/C2, 10 ft C5,
+    // 12 ft C6); FDM 224.4 gives a 12 ft standard shared use path (10-14 ft,
+    // 8 ft short constrained sections). The 4 ft minimum is Table 222.2.1
+    // note 3 (unaltered RRR sidewalk retained); 20 ft is an editor bound.
+    const SIDEWALK_WIDTH = { sidewalk: 6, path: 12 }, SIDEWALK_MIN_FEET = 4, SIDEWALK_MAX_FEET = 20;
+    // FDM 222.2.1: sidewalk is a continuous concrete walkway (Standard Plans
+    // Index 522-001). Lighter than concrete medians so walks read apart.
+    // Shared use paths are asphalt: the roadBand pavement color.
+    const SIDEWALK_FILL = "#d6d4cd";
+    const paveSidewalk = (band, road) => {
+      if (road.sidewalk === "path") { band.setAttribute("class", `roadBand sidewalkBand${band.getAttribute("class")?.includes("selected") ? " selected" : ""}`); band.removeAttribute("fill"); }
+      else band.setAttribute("fill", SIDEWALK_FILL);
+    };
+    const defaults = { perLaneWidths: false, lanes: 1, laneWidth: 12, opposite: 0, median: 0, medianType: "grass", medianSpacing: MEDIAN_SPACING_FEET, medianColor: "yellow", medianLean: "right", bufferedBike: true, sidewalkType: "sidewalk", sidewalkWidths: { ...SIDEWALK_WIDTH } };
     const medianPoints = [];
     const medianControls = new Map();
     let selectedMedian = null;
@@ -158,7 +185,7 @@
     overlay.className = "roadOverlay";
     overlay.hidden = true;
     overlay.innerHTML = `<svg aria-hidden="true"><line class="roadControlLine"/><line class="roadControlLine"/>
-      <polyline class="medianPreview"/><polyline class="medianPreview closing"/><g class="medianPreviewPoints"></g><circle class="roadSnap" r="15"/></svg>
+      <g class="medianMovementGuides"></g><polyline class="medianPreview"/><polyline class="medianPreview closing"/><g class="medianPreviewPoints"></g><circle class="roadSnap" r="15"/></svg>
       <span class="roadNode preview" aria-hidden="true"></span>
       <button type="button" class="roadControl" title="Drag to curve. Hold Shift to change length along the original direction." aria-label="Start curve handle" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"></button>
       <button type="button" class="roadControl" title="Drag to curve. Hold Shift to change length along the original direction." aria-label="End curve handle" aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"></button>`;
@@ -176,6 +203,7 @@
     });
     const [medianPreview, medianClosing] = overlay.querySelectorAll(".medianPreview");
     const medianPreviewPoints = overlay.querySelector(".medianPreviewPoints");
+    const medianMovementGuides = overlay.querySelector(".medianMovementGuides");
     const medianControlLines = document.createElementNS(SVG, "g");
     overlay.querySelector("svg").append(medianControlLines);
     const curveGuide = document.createElementNS(SVG, "g");
@@ -197,6 +225,11 @@
     // A hand-set "travel" entry keeps a carried bike lane from coming back.
     const bikeType = (road, lane) => { const type = road.laneTypes?.[lane]?.type; return type && type !== "travel" ? type : null; };
     const independentBikeRoad = road => road.lanes > 0 && Array.from({ length: road.lanes }, (_, lane) => bikeType(road, lane)).every(Boolean);
+    // Sidewalks and shared use paths are single-lane road records with
+    // `sidewalk: "sidewalk" | "path"`, drawn and edited like roads (click-click
+    // chains, nodes, curves, splits) but with no lanes, lines, traffic, tapers
+    // or gores, and joining only each other (either end to either end).
+    const isSidewalk = road => Boolean(road?.sidewalk);
     const dot = (a, b) => a.x * b.x + a.y * b.y;
     const jointOf = (sheet, id) => sheet.joints.find(joint => joint.id === id);
     const roadOf = (sheet, id) => sheet.roads.find(road => road.id === id);
@@ -750,7 +783,7 @@
     // a joint), Taper, or None.
     function tapersOf(sheet, road, solved) {
       const tapers = new Map();
-      if (road.centerlineTransition) return tapers;
+      if (road.centerlineTransition || isSidewalk(road)) return tapers;
       for (const e of [0, 1]) {
         for (let lane = 0; lane < road.lanes; lane++) {
           // FDM Exhibit 223-3: taper the vehicle lane, never the bike lane.
@@ -995,6 +1028,7 @@
     const sectionKey=rows=>rows?.every(row=>row===rows[0]||row.length===rows[0].length&&row.every((value,i)=>
       Array.isArray(value)?value.length===rows[0][i]?.length&&value.every((n,j)=>n===rows[0][i][j]):value===rows[0][i]))?[rows.length,rows[0]]:rows;
     function drawRoad(sheet, road, shape, layers, className = "", solved = null) {
+      if (isSidewalk(road)) return paintSidewalk(sheet, road, shape, layers, className);
       // Ordinary ground roads can retain exact SVG when their sampled geometry,
       // clipping polygons, user lines and dash phase are unchanged. Bike routes,
       // spanning surfaces and elevated masks keep their full drawing path.
@@ -1016,7 +1050,30 @@
       const nodes=paintRoad(sheet,road,shape,layers,className,solved);
       roadDrawingCache.set(road,{sheet,key,nodes});return nodes;
     }
+    // A sidewalk (concrete) or shared use path (asphalt): its surface only, no lines.
+    // Explicit fills, so PNG and vector PDF downloads match the screen.
+    function paintSidewalk(sheet, road, shape, layers, className = "") {
+      const outline = `${pathData([...boundary(shape, 0), ...boundary(shape, road.lanes).reverse()])}Z`;
+      const band = document.createElementNS(SVG, "path");
+      band.setAttribute("class", `sidewalkBand ${className}`);
+      band.setAttribute("d", outline);
+      paveSidewalk(band, road);
+      band.dataset.sidewalk = road.sidewalk ?? "sidewalk";
+      layers.pavement.append(band);
+      const group = document.createElementNS(SVG, "g");
+      if (className) group.setAttribute("class", className);
+      layers.markings.append(group);
+      let ring = null;
+      if (className === "selected") {
+        ring = document.createElementNS(SVG, "path");
+        ring.setAttribute("d", outline);
+        ring.setAttribute("class", "roadOutline");
+        layers.selection.append(ring);
+      }
+      return { band, group, ring };
+    }
     function paintRoad(sheet, road, shape, layers, className = "", solved = null) {
+      if (isSidewalk(road)) return paintSidewalk(sheet, road, shape, layers, className);
       const margin = inchesToPixels(sheet, PAVEMENT_MARGIN_INCHES);
       const band = document.createElementNS(SVG, "path");
       band.setAttribute("class", `roadBand ${className}`);
@@ -1109,6 +1166,9 @@
       // A line drawn with its conflict stretches 2'-4' dotted (default lines
       // only; user lines on the target still draw over them).
       const drawLine = (k, points, base, key, options) => {
+        // The editor selects a road line's default like a drawn line; once it
+        // is edited, the line drawn in its place replaces it everywhere.
+        if (key) { lines.noteDefault(sheet, key, base); if (lines.replaced(sheet, key)) base = null; }
         // Bike paths take precedence over default vehicle/ramp markings. In
         // particular a ramp's yellow edge must not run through a bike buffer.
         const bikePolygons=solved?bikeTransitions(sheet,solved).flatMap(t=>[
@@ -1197,8 +1257,9 @@
           // The 12-inch vehicle divider ends where the unmarked weave begins;
           // beyond it the relocated bike lane separates through/turn traffic.
           const points=boundary(shape,k),key=`r:${road.id}:${k}`;
+          lines.noteDefault(sheet,key,line);
           lines.drawTarget(sheet,key,points,null,group,polygons);
-          if(drop.gapStart>0)lines.drawTarget(sheet,null,stationSlice(shape,points,0,drop.gapStart),line,group,[...polygons,...crosswalkCuts]);
+          if(drop.gapStart>0&&!lines.replaced(sheet,key))lines.drawTarget(sheet,null,stationSlice(shape,points,0,drop.gapStart),line,group,[...polygons,...crosswalkCuts]);
         } else drawLine(k, bikeEdgeLine(sheet,road,markingShape,k), line, solved ? `r:${road.id}:${k}` : null, { edge: k === 0 || k === road.lanes || split });
         // The buffer goes on the bike lane's through-lane side: its left, or its
         // right for a bike lane on the road's left edge. A keyhole (a bike lane
@@ -1226,7 +1287,8 @@
         lines.drawTarget(sheet, null, middle, { style: "bikewayCenter", color: "yellow" }, group, polygons, { edge: true });
       }
       const center = solved && centerTarget(sheet, road, shape);
-      if (center) lines.drawTarget(sheet, center.key, center.points, null, group, polygons);
+      // Its default is the double yellow drawn as both sides' left edges.
+      if (center) { lines.noteDefault(sheet, center.key, { style: "doubleSolid", color: "yellow" }); lines.drawTarget(sheet, center.key, center.points, null, group, polygons); }
       layers.markings.append(group);
       let ring = null;
       if (className === "selected") {
@@ -1621,7 +1683,7 @@
       for (const joint of sheet.joints) {
         const here = attachments(sheet, joint, solved);
         here.forEach((a, i) => here.slice(i + 1).forEach(b => {
-          if (a.road === b.road || pairOf(sheet, a.road) === b.road || sideOf(a) !== sideOf(b)) return;
+          if (a.road === b.road || pairOf(sheet, a.road) === b.road || sideOf(a) !== sideOf(b) || isSidewalk(a.road) || isSidewalk(b.road)) return;
           // The facing edges are the two edges, one per road, that start closest.
           // Each edge's side across the joint: only a pair of edges facing each
           // other across the gap can bound a gore.
@@ -1809,17 +1871,26 @@
       const spacing = feetToPixels(sheet, gore.spacing ?? goreDefaultSpacing(candidate));
       if (candidate.same) {
         const edges=[candidate.e1.slice(0,last+1),candidate.e2.slice(0,last+1)];
-        const guide=polylineLength(edges[0])>=polylineLength(edges[1])?edges[0]:edges[1];
+        // Lay chevrons along the gore's centerline (midway between its facing
+        // edges at equal arc-length fractions), not along one edge: on a
+        // sharply curving diverge one edge's tangent skews the chevrons
+        // sideways instead of pointing them at the gore point.
+        const lengths=edges.map(polylineLength),count=Math.min(400,Math.max(2,Math.ceil(Math.max(...lengths)/Math.max(stripe,1e-6)/2)));
+        const guide=lengths[0]>0&&lengths[1]>0?Array.from({length:count+1},(_,i)=>{const a=pointAtFraction(edges[0],i/count),b=pointAtFraction(edges[1],i/count);return {x:(a.x+b.x)/2,y:(a.y+b.y)/2};})
+          :(lengths[0]>=lengths[1]?edges[0]:edges[1]);
         const total=polylineLength(guide);
         const direction=candidate.split !== window.StripeMaker.traffic.reversed ? 1 : -1;
-        stripes.setAttribute('class','goreChevrons');
+        // Chevrons point back at traffic; the one-direction option draws
+        // parallel 45° diagonals instead, leaning per gore.lean.
+        const oneWay=gore.whitePattern==='diagonal',lean=gore.lean==='left'?-1:1;
+        stripes.setAttribute('class',oneWay?'goreDiagonals':'goreChevrons');
         for(let s=spacing;s<total;s+=spacing) {
           const p=pointAtFraction(guide,s/total),a=pointAtFraction(guide,Math.max(0,s-.5)/total),b=pointAtFraction(guide,Math.min(total,s+.5)/total);
           const tangent=unit({x:b.x-a.x,y:b.y-a.y});
           const section=curvedHatchSection(outline,p,tangent,stripe);
           if(!section || section.width<stripe)continue;
           const {tip,at}=section;
-          stripes.append(goreLine([at(direction,-1),tip,at(direction,1)],color,stripe,true,cuts));
+          stripes.append(goreLine(oneWay?[at(-lean,-1),at(lean,1)]:[at(direction,-1),tip,at(direction,1)],color,stripe,!oneWay,cuts));
         }
       } else {
         for (let s = spacing; s < length; s += spacing) {
@@ -1931,6 +2002,45 @@
     }
     const medianAnchorKey = on => on.intersection ? on.median != null ? `intersection:${on.intersection}:island:${on.median}` : `intersection:${on.intersection}:${on.approach}:${on.side}`
       : on.gore ? `gore:${on.gore}:${on.side}` : `${on.road}:${on.side}`;
+    // Pavement offset beyond a road's outer lane boundary on one side ("L" or
+    // "R"): the 8" margin plus any shoulder.
+    function shoulderFeet(road, side) {
+      const value = Number(road?.shoulders?.[side === "L" ? "left" : "right"]);
+      return value > 0 ? Math.min(value, MAX_SHOULDER_FEET) : 0;
+    }
+    function outerMargin(sheet, road, side) {
+      return inchesToPixels(sheet, PAVEMENT_MARGIN_INCHES) + feetToPixels(sheet, shoulderFeet(road, side));
+    }
+    // Shoulders draw under every road's pavement, so a branching or joined
+    // road's lanes always show over a neighbor's shoulder.
+    // A slightly lighter shade of the chosen asphalt color (15% toward white).
+    function shoulderAsphalt() {
+      const base = String(window.StripeMaker.settings?.pavementColor?.() ?? "#3a3b3d");
+      const m = /^#?([0-9a-f]{6})$/i.exec(base.trim());
+      if (!m) return "#545558";
+      const n = parseInt(m[1], 16), mix = c => Math.round(c + (255 - c) * 0.15);
+      return `#${[n >> 16, (n >> 8) & 255, n & 255].map(c => mix(c).toString(16).padStart(2, "0")).join("")}`;
+    }
+    function drawShoulders(sheet, solved, layers) {
+      const margin = inchesToPixels(sheet, PAVEMENT_MARGIN_INCHES);
+      for (const road of sheet.roads) {
+        if (!shoulderFeet(road, "L") && !shoulderFeet(road, "R")) continue;
+        const shape = shapeOf(sheet, road, solved);
+        for (const [side, k, sign] of [["L", 0, -1], ["R", road.lanes, 1]]) {
+          if (!shoulderFeet(road, side)) continue;
+          const inner = boundary(shape, k, sign * margin), outer = boundary(shape, k, sign * outerMargin(sheet, road, side));
+          const band = document.createElementNS(SVG, "path");
+          // Explicit fills (not CSS) so PNG and vector PDF downloads match.
+          const fill = road.shoulders.surface === "concrete" ? CONCRETE : shoulderAsphalt();
+          band.setAttribute("class", "roadShoulder");
+          band.setAttribute("fill", fill); band.setAttribute("stroke", fill);
+          band.setAttribute("stroke-width", inchesToPixels(sheet, 1));
+          band.setAttribute("d", `${pathData([...inner, ...[...outer].reverse()])}Z`);
+          band.dataset.shoulder = `${road.id}:${side}`;
+          layers.pavement.append(band);
+        }
+      }
+    }
     function pavementEdges(sheet, solved) {
       if (solved.pavementEdges) return solved.pavementEdges;
       const margin = inchesToPixels(sheet, PAVEMENT_MARGIN_INCHES);
@@ -1945,7 +2055,9 @@
       // caps), so median points on it can be anchored there and follow the road.
       for (const road of sheet.roads) {
         const shape = shapeOf(sheet, road, solved);
-        const [left, right] = [boundary(shape, 0, -margin), boundary(shape, road.lanes, margin)];
+        // With a shoulder the outer edge is the shoulder's, so medians and
+        // other snapped points sit on (and follow) the shoulder edge.
+        const [left, right] = [boundary(shape, 0, -outerMargin(sheet, road, "L")), boundary(shape, road.lanes, outerMargin(sheet, road, "R"))];
         const sides = { L: left, R: right, S: [left[0], right[0]], E: [left.at(-1), right.at(-1)] };
         for (const [side, edge] of Object.entries(sides)) {
           edge.on = { road: road.id, side };
@@ -2158,11 +2270,13 @@
       }));
       return points.map((p, i) => {
         const j = (i + 1) % points.length;
-        const q = points[j], a = !p.on && p.curve?.out, b = !q.on && q.curve?.in;
-        if (a || b) return bezier(p, a ? {x:p.x+a.x,y:p.y+a.y} : p,
-          b ? {x:q.x+b.x,y:q.y+b.y} : q, q).slice(0,-1);
+        const q = points[j], a = p.curve?.out, b = q.curve?.in;
         const anchored=(point,edge)=>!point.on||[point.on,point.on.crossing].some(anchor=>anchor&&medianAnchorKey(anchor)===medianAnchorKey(pavement[edge].on));
-        const k = edges.findIndex((edge, n) => on[i][n] != null && on[j][n] != null && edge.length >= 2 && anchored(p,n) && anchored(points[j],n));
+        // Two points anchored to the same pavement edge always follow it, even
+        // when curved: a snapped point's curve shapes only its legs off the edge.
+        const k = edges.findIndex((edge, n) => on[i][n] != null && on[j][n] != null && edge.length >= 2 && (!(a || b) || p.on && q.on) && anchored(p,n) && anchored(points[j],n));
+        if (k < 0 && (a || b)) return bezier(p, a ? {x:p.x+a.x,y:p.y+a.y} : p,
+          b ? {x:q.x+b.x,y:q.y+b.y} : q, q).slice(0,-1);
         if (k < 0) return follow(p,points[j]) ?? [p];
         const [from, to] = [on[i][k], on[j][k]];
         const between = [];
@@ -2246,14 +2360,57 @@
         return sum + p.x * q.y - q.x * p.y;
       }, 0);
       const inward = v => (area > 0 ? rightOf(v) : { x: v.y, y: -v.x });
-      return points.map((p, i) => {
+      // Where the offset spreads away from a sharp corner (outward at a tip,
+      // inward at a notch) a miter would spike far past it: bevel there once
+      // the miter is over twice the distance.
+      const inset = points.flatMap((p, i) => {
         const prev = points[(i - 1 + points.length) % points.length];
         const next = points[(i + 1) % points.length];
-        const n1 = inward(unit({ x: p.x - prev.x, y: p.y - prev.y }));
-        const n2 = inward(unit({ x: next.x - p.x, y: next.y - p.y }));
+        const e1 = { x: p.x - prev.x, y: p.y - prev.y }, e2 = { x: next.x - p.x, y: next.y - p.y };
+        const n1 = inward(unit(e1));
+        const n2 = inward(unit(e2));
+        const convex = Math.sign(e1.x * e2.y - e1.y * e2.x) === Math.sign(area);
+        if (1 + dot(n1, n2) < 0.5 && (distance > 0) !== convex)
+          return [{ x: p.x + n1.x * distance, y: p.y + n1.y * distance }, { x: p.x + n2.x * distance, y: p.y + n2.y * distance }];
         const scale = distance / Math.max(0.25, 1 + dot(n1, n2));
-        return { x: p.x + (n1.x + n2.x) * scale, y: p.y + (n1.y + n2.y) * scale };
+        return [{ x: p.x + (n1.x + n2.x) * scale, y: p.y + (n1.y + n2.y) * scale }];
       });
+      return untangleRing(inset, Math.sign(area));
+    }
+    // Where an outline is narrower than twice the inset (a sharp tip, or the
+    // thin end of a tight split), the inset sides cross and fold back on
+    // themselves into a small reversed loop. Cut each crossing: of the two
+    // loops it makes, keep the larger one turning the same way as the
+    // original, so offset lines meet and stop instead of crossing over.
+    function untangleRing(ring, sign) {
+      const signed = r => r.reduce((sum, p, i) => { const q = r[(i + 1) % r.length]; return sum + p.x * q.y - q.x * p.y; }, 0) / 2;
+      let pts = ring;
+      for (let guard = 0; guard < ring.length && pts.length > 3; guard++) {
+        const n = pts.length;
+        let hit = null;
+        for (let i = 0; i < n && !hit; i++) {
+          const a = pts[i], b = pts[(i + 1) % n];
+          const minX = Math.min(a.x, b.x), maxX = Math.max(a.x, b.x), minY = Math.min(a.y, b.y), maxY = Math.max(a.y, b.y);
+          for (let j = i + 2; j < n; j++) {
+            if (i === 0 && j === n - 1) continue;
+            const c = pts[j], d = pts[(j + 1) % n];
+            if (Math.max(c.x, d.x) < minX || Math.min(c.x, d.x) > maxX || Math.max(c.y, d.y) < minY || Math.min(c.y, d.y) > maxY) continue;
+            const u = { x: b.x - a.x, y: b.y - a.y }, v = { x: d.x - c.x, y: d.y - c.y }, den = u.x * v.y - u.y * v.x;
+            if (Math.abs(den) < 1e-12) continue;
+            const w = { x: c.x - a.x, y: c.y - a.y }, t = (w.x * v.y - w.y * v.x) / den, f = (w.x * u.y - w.y * u.x) / den;
+            if (t <= 1e-9 || t >= 1 - 1e-9 || f <= 1e-9 || f >= 1 - 1e-9) continue;
+            hit = { i, j, x: { x: a.x + u.x * t, y: a.y + u.y * t } };
+            break;
+          }
+        }
+        if (!hit) break;
+        const inner = [hit.x, ...pts.slice(hit.i + 1, hit.j + 1)];
+        const outer = [hit.x, ...pts.slice(hit.j + 1), ...pts.slice(0, hit.i + 1)];
+        const rank = r => r.length < 3 ? [-1, 0] : [Math.sign(signed(r)) === sign ? 1 : 0, Math.abs(signed(r))];
+        const [ri, ro] = [rank(inner), rank(outer)];
+        pts = ri[0] > ro[0] || (ri[0] === ro[0] && ri[1] > ro[1]) ? inner : outer;
+      }
+      return pts;
     }
     // Shared by standalone and intersection painted medians. Dimensions and
     // pattern: FDOT Standard Plans 711-001 sheet 8 (constants above).
@@ -2312,6 +2469,8 @@
     function drawMedianHatching(points, corners, inner, median, parent, pixelsPerFoot, id) {
       if (inner.length < 3) return;
       const color = median.color === "white" ? WHITE : YELLOW;
+      // White medians draw chevrons unless set to one-direction diagonals.
+      const chevrons = median.color === "white" && median.whitePattern !== "diagonal";
       // Diagonals at 45° to the median's longest side, `spacing` apart along it,
       // leaning right (╱) or left (╲) as seen with that side running left to right.
       let along = { x: 1, y: 0 };
@@ -2342,19 +2501,19 @@
         // Keep the same 45° markings and arc-length spacing while their local
         // direction turns with the boundary; clip every stroke to the median.
         const spacing=step*Math.SQRT2,total=polylineLength(guide);
-        stripes.setAttribute('class',median.color==='white'?'medianChevrons medianCurvedStripes':'medianCurvedStripes');
+        stripes.setAttribute('class',chevrons?'medianChevrons medianCurvedStripes':'medianCurvedStripes');
         for(let s=(total%spacing)/2;s<=total;s+=spacing) {
           const p=pointAtFraction(guide,s/total),a=pointAtFraction(guide,Math.max(0,s-.5)/total),b=pointAtFraction(guide,Math.min(total,s+.5)/total);
           const tangent=unit({x:b.x-a.x,y:b.y-a.y});
           const section=curvedHatchSection(points,p,tangent,stripe);
           if(!section)continue;
           const {tip,at}=section;
-          const path=median.color==='white'?[at(lean,-1),tip,at(lean,1)]:[at(-1,-lean),at(1,lean)];
+          const path=chevrons?[at(lean,-1),tip,at(lean,1)]:[at(-1,-lean),at(1,lean)];
           const mark=strokePath(path,color,stripe);mark.setAttribute('stroke-linejoin','miter');stripes.append(mark);
         }
         return;
       }
-      if(median.color==='white') {
+      if(chevrons) {
         const normal=rightOf(along),low=Math.min(...points.map(p=>dot(p,along))),high=Math.max(...points.map(p=>dot(p,along)));
         const acrossLow=Math.min(...points.map(p=>dot(p,normal))),acrossHigh=Math.max(...points.map(p=>dot(p,normal)));
         const reach=Math.max(acrossHigh-acrossLow,stripe)*2;
@@ -2379,17 +2538,178 @@
         stripes.append(strokePath([first, last].map(t => ({ x: across.x * c + d.x * t, y: across.y * c + d.y * t })), color, stripe));
       }
     }
+    // Rounded noses (point.nose.setback, feet) on grass and concrete medians:
+    // the surface is pulled back from a sharp corner and the area ahead of it
+    // becomes a painted gore. Painted medians are already flush paint.
+    function medianNoses(sheet, median, points, corners) {
+      if (median.type === "painted") return { outline: points, gores: [] };
+      const tips = corners.flatMap(p => p.nose?.setback > 0 && !p.curve
+        ? [{ x: p.x, y: p.y, setback: feetToPixels(sheet, p.nose.setback), key: median.points.indexOf(p) }] : []);
+      return tips.length ? window.StripeMaker.intersectionGeometry.roundCorners(points, tips, corners, 1e-3) : { outline: points, gores: [] };
+    }
+    // Median padding (median.padding, feet): the grass or concrete surface is
+    // set back inside the outline, leaving flush pavement around it. Painted
+    // medians are already flush paint.
+    const MAX_MEDIAN_PADDING_FEET = 50;
+    function medianPadding(sheet, median) {
+      const feet = Number(median.padding);
+      return median.type !== "painted" && feet > 0 ? feetToPixels(sheet, Math.min(feet, MAX_MEDIAN_PADDING_FEET)) : 0;
+    }
+    // Each side of a standalone median takes the color of the line beside it,
+    // found from the pavement edge nearest the side's middle (within 2 ft): a
+    // road's left edge is yellow and its right edge white (traffic beside it
+    // runs from the road's start to its end), an intersection curb white and
+    // an approach median yellow; open mouths and road end caps have no line.
+    // A side away from any pavement uses the median's color.
+    function medianPaddingRuns(sheet, solved, median, points, corners) {
+      const index = corners.map(c => points.findIndex(q => samePoint(c, q))), fallback = median.color === "white" ? "white" : "yellow";
+      const sides = index.some(i => i < 0) ? [[0, points.length - 1], [points.length - 1, 0]] : index.map((i, k) => [i, index[(k + 1) % index.length]]);
+      const { edges } = pavementEdges(sheet, solved), reach = feetToPixels(sheet, 2);
+      return sides.map(([from, to]) => {
+        const path = [];
+        for (let i = from; ; i = (i + 1) % points.length) { path.push(points[i]); if (i === to || path.length > points.length) break; }
+        // The middle of the side by length, and its direction there.
+        const lengths = path.slice(1).map((p, k) => Math.hypot(p.x - path[k].x, p.y - path[k].y));
+        let half = lengths.reduce((a, b) => a + b, 0) / 2, k = 0;
+        while (k < lengths.length - 1 && half > lengths[k]) half -= lengths[k++];
+        const a = path[k], b = path[k + 1] ?? a, f = lengths[k] ? half / lengths[k] : 0, mid = { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+        const dir = unit({ x: b.x - a.x, y: b.y - a.y });
+        let best = null;
+        for (const edge of edges) {
+          const at = edge.on && nearestOn(edge, mid);
+          if (at && at.distance <= reach && (!best || at.distance < best.at.distance)) best = { edge, at };
+        }
+        const on = best?.edge.on;
+        if (!on) return { from, to, color: fallback, flow: 0 };
+        if (on.road != null) {
+          if (on.side !== "L" && on.side !== "R") return { from, to, color: "none", flow: 0 };
+          const j = Math.min(Math.floor(best.at.s), best.edge.length - 2), e = unit({ x: best.edge[j + 1].x - best.edge[j].x, y: best.edge[j + 1].y - best.edge[j].y });
+          return { from, to, color: on.side === "L" ? "yellow" : "white", flow: Math.sign(dot(dir, e)) };
+        }
+        if (on.intersection != null) return { from, to, color: on.side === "mouth" ? "none" : on.side === "median" ? "yellow" : "white", flow: 0 };
+        return { from, to, color: fallback, flow: 0 };
+      });
+    }
+    // The set-back for an edge of the (possibly rounded) outline: the padding,
+    // except along sides with no line (open mouths and road end caps), which
+    // stay flush with the pavement or median they meet.
+    function paddingAlong(points, runs, padding) {
+      const open = new Set();
+      for (const run of runs) if (run.color === "none") for (let i = run.from; i !== run.to; i = (i + 1) % points.length) open.add(i);
+      if (!open.size) return padding;
+      return (a, b) => {
+        const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        let best = Infinity, index = 0;
+        points.forEach((p, i) => {
+          const at = nearestOn([p, points[(i + 1) % points.length]], m);
+          if (at && at.distance < best) { best = at.distance; index = i; }
+        });
+        return open.has(index) ? 0 : padding;
+      };
+    }
+    // Padding markings (median.paddingPaint): chevrons or diagonals per side
+    // (intersectionGeometry.paddingStripes), clipped to the band between the
+    // outline and the surface, less any painted nose gores. Shared with
+    // intersection medians.
+    function drawPaddingStripes(sheet, id, outline, surface, gores, runs, padding, spacingFeet, parent) {
+      const G = window.StripeMaker.intersectionGeometry;
+      const groups = G.paddingStripes(outline, runs, padding, { white: feetToPixels(sheet, GORE_SPACING_FEET), yellow: feetToPixels(sheet, spacingFeet) }, median.whitePattern);
+      if (!groups.length) return;
+      const band = document.createElementNS(SVG, "clipPath"), shape = document.createElementNS(SVG, "path");
+      band.id = `${id}-padding`;
+      shape.setAttribute("d", [outline, surface, ...gores.map(g => g.polygon)].filter(ring => ring.length > 2).map(ring => `${pathData(ring)}Z`).join(""));
+      shape.setAttribute("clip-rule", "evenodd");
+      band.append(shape);
+      const all = document.createElementNS(SVG, "g");
+      all.setAttribute("clip-path", `url(#${band.id})`);
+      all.dataset.medianPadding = "";
+      parent.append(band, all);
+      groups.forEach((group, k) => {
+        const clip = document.createElementNS(SVG, "clipPath"), strip = document.createElementNS(SVG, "path");
+        clip.id = `${id}-padding-${k}`;
+        strip.setAttribute("d", `${pathData(group.clip)}Z`);
+        clip.append(strip);
+        const side = document.createElementNS(SVG, "g");
+        side.setAttribute("clip-path", `url(#${clip.id})`);
+        all.append(clip, side);
+        for (const stroke of group.strokes) {
+          const mark = strokePath(stroke, group.color === "white" ? WHITE : YELLOW, inchesToPixels(sheet, GORE_STRIPE_INCHES));
+          mark.setAttribute("stroke-linejoin", "miter");
+          side.append(mark);
+        }
+      });
+    }
+    // The painted gores of standalone medians' rounded noses, for the line
+    // drawing to take over the lines along them (longitudinal goreSwaps).
+    let noseEdgeCache = null;
+    function noseEdges(sheet) {
+      if (noseEdgeCache?.sheet === sheet) return noseEdgeCache.edges;
+      const solved = solve(sheet), out = [];
+      for (const median of sheet.medians ?? []) {
+        if (median.type === "painted" || !median.points.some(p => p.nose?.setback > 0 && (p.nose.paint ?? "yellow") !== "none")) continue;
+        const distinct = median.points.filter((p, i) => !samePoint(p, median.points[(i + 1) % median.points.length]));
+        const corners = distinct.length === median.points.length ? median.points : distinct;
+        if (corners.length < 3) continue;
+        const points = medianOutline(sheet, solved, corners).filter((p, i, all) => !samePoint(p, all[(i + 1) % all.length]));
+        for (const gore of medianNoses(sheet, median, points, corners).gores) {
+          const paint = median.points[gore.key].nose.paint ?? "yellow";
+          if (paint !== "white" && paint !== "yellow") continue;
+          const box = gore.edge.reduce((b, p) => ({ x0: Math.min(b.x0, p.x), y0: Math.min(b.y0, p.y), x1: Math.max(b.x1, p.x), y1: Math.max(b.y1, p.y) }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+          out.push({ edge: gore.edge, tip: gore.tip, paint, box });
+        }
+      }
+      noseEdgeCache = { sheet, edges: out };
+      return out;
+    }
     function drawMedian(sheet, median, layers, solved) {
+      if (isPavement(median) && sheet.inchesPerPixel) {
+        const target = pavementTarget(sheet, solved, median);
+        if (target.points.length) window.StripeMaker.longitudinal.drawTarget(sheet, target.key, target.points, null, layers.markings, [], { edge: true, closed: true });
+      }
       const distinct = median.points.filter((p, i) => !samePoint(p, median.points[(i + 1) % median.points.length]));
       const corners = distinct.length === median.points.length ? median.points : distinct;
       if (corners.length < 3) return;
       const points = medianOutline(sheet, solved, corners).filter((p, i, all) => !samePoint(p, all[(i + 1) % all.length]));
       const outline = `${pathData(points)}Z`;
+      const noses = medianNoses(sheet, median, points, corners), padding = medianPadding(sheet, median);
+      const runs = padding ? medianPaddingRuns(sheet, solved, median, points, corners) : [];
+      const surface = padding ? window.StripeMaker.intersectionGeometry.insetRing(noses.outline, paddingAlong(points, runs, padding)) : noses.outline;
+      // Padding: flush pavement between the outline and the set-back surface.
+      if (padding) {
+        const paving = document.createElementNS(SVG, "path");
+        paving.setAttribute("d", outline);
+        paving.setAttribute("class", "roadBand medianBand");
+        layers.pavement.append(paving);
+      }
       const fill = document.createElementNS(SVG, "path");
-      fill.setAttribute("d", outline);
+      fill.setAttribute("d", `${pathData(surface)}Z`);
       if (median.type === "painted") fill.setAttribute("class", "roadBand medianBand");
       else fill.setAttribute("fill", median.type === "concrete" ? CONCRETE : GRASS);
-      layers.pavement.append(fill);
+      if (surface.length > 2) layers.pavement.append(fill);
+      // Ahead of a rounded nose the median is pavement, painted as a gore.
+      for (const gore of noses.gores) {
+        const paving = document.createElementNS(SVG, "path");
+        paving.setAttribute("d", `${pathData(gore.polygon)}Z`);
+        paving.setAttribute("class", "roadBand medianBand");
+        layers.pavement.append(paving);
+        const nose = median.points[gore.key].nose, id = `median-${sheet.id}-${median.id}-nose-${gore.key}`;
+        const clip = document.createElementNS(SVG, "clipPath"), shape = document.createElementNS(SVG, "path");
+        clip.id = id;
+        shape.setAttribute("d", `${pathData(gore.polygon)}Z`);
+        clip.append(shape);
+        const stripes = document.createElementNS(SVG, "g");
+        stripes.setAttribute("clip-path", `url(#${id})`);
+        stripes.dataset.medianNose = gore.key;
+        layers.markings.append(clip, stripes);
+        const spacing = feetToPixels(sheet, nose.paint === "white" ? GORE_SPACING_FEET : Number(median.spacing) || MEDIAN_SPACING_FEET);
+        for (const stroke of window.StripeMaker.intersectionGeometry.noseStripes(gore, nose.paint, spacing, median.whitePattern)) {
+          const mark = strokePath(stroke, nose.paint === "white" ? WHITE : YELLOW, inchesToPixels(sheet, GORE_STRIPE_INCHES));
+          mark.setAttribute("stroke-linejoin", "miter");
+          stripes.append(mark);
+        }
+      }
+      if (padding && median.paddingPaint) drawPaddingStripes(sheet, `median-${sheet.id}-${median.id}`, points, surface, noses.gores,
+        runs, padding, Number(median.spacing) || MEDIAN_SPACING_FEET, layers.markings);
       if (median.id === selectedMedian) {
         const ring = document.createElementNS(SVG, "path");
         ring.setAttribute("class", "roadOutline");
@@ -2415,10 +2735,11 @@
         return path;
       };
       if (median.type === "concrete") {
+        if (surface.length < 3) return;
         // The curb: a stroke twice its width, clipped to the inside of the outline.
-        const curb = closed(points);
+        const curb = closed(surface);
         curb.setAttribute("stroke-width", inchesToPixels(sheet, CURB_INCHES) * 2);
-        clipTo(points, "curb").append(curb);
+        clipTo(surface, "curb").append(curb);
         return;
       }
       // The inner line sits 10" (center to center) inside the road's edge line,
@@ -2508,10 +2829,23 @@
       return { key: `r:${road.id}:C`, points: boundary(shape, 0, -inchesToPixels(sheet, DOUBLE_GAP_INCHES + LINE_INCHES) / 2), road: road.id, partner: partner.id };
     }
     function lineTargets(sheet, solved) {
-      return sheet.roads.flatMap(road => roadTargets(sheet, road, solved));
+      return [...sheet.roads.flatMap(road => roadTargets(sheet, road, solved)), ...pavementTargets(sheet, solved)];
+    }
+    // External/extra pavement's outline is a closed edge-line target for
+    // Markings › Longitudinal: the line's center sits the usual 8" inside the
+    // pavement edge (711-001). It has no default line; users add their own.
+    function pavementTarget(sheet, solved, median) {
+      const outline = medianOutline(sheet, solved, median.points).filter((p, i, all) => !samePoint(p, all[(i + 1) % all.length]));
+      const points = outline.length > 2 ? insetPolygon(outline, inchesToPixels(sheet, PAVEMENT_MARGIN_INCHES)) : [];
+      const on = { pavement: median.id };
+      return { key: `pv:${median.id}`, points: points.length > 2 ? [...points, points[0]] : [], on, edge: true };
+    }
+    function pavementTargets(sheet, solved) {
+      return (sheet.medians ?? []).filter(m => isPavement(m) && m.points.length > 2).map(m => pavementTarget(sheet, solved, m)).filter(t => t.points.length);
     }
     function roadTargets(sheet, road, solved) {
       const targets = [];
+      if (isSidewalk(road)) return targets;
       const shape = shapeOf(sheet, road, solved);
       for (let k = 0; k <= road.lanes; k++) {
         const lane=bikeType(road,k)?k:bikeType(road,k-1)?k-1:null;
@@ -2570,8 +2904,10 @@
             return { x: center.x + v.x * c - v.y * sn, y: center.y + v.x * sn + v.y * c };
           });
           const band = document.createElementNS(SVG, "path");
-          band.setAttribute("class", "roadBand");
           band.setAttribute("d", `${pathData([...arc(r2), ...(r1 > 0 ? arc(r1).reverse() : [center])])}Z`);
+          // A sidewalk's corner is concrete, with no lines to carry round.
+          if (isSidewalk(a.road)) { band.setAttribute("class", "sidewalkBand"); paveSidewalk(band, a.road); layers.pavement.append(band); continue; }
+          band.setAttribute("class", "roadBand");
           layers.pavement.append(band);
           // Corner markings obey the same traveled-way trimming as road lines.
           const cuts = here.map(({ road }) => {
@@ -2689,7 +3025,7 @@
     const medianSolve = sheet => lastSolved?.sheet === sheet && lastSolved.medianKey === medianGeometryKey(sheet)
       ? lastSolved.solved : solve(sheet);
     const roadDrawingKey = (sheet, geometryKey) => JSON.stringify([geometryKey, sheet.width, sheet.height,
-      sheet.markings, sheet.lines, sheet.surfaces, sheet.medians?.filter(m=>m.type==='painted'&&m.color==='none'), selectedRoad?.id, selectedGore]);
+      sheet.markings, sheet.lines, sheet.surfaces, sheet.medians?.filter(m=>m.type==='painted'&&m.color==='none'||m.points.some(p=>p.nose)), selectedRoad?.id, selectedGore]);
     // What the last render drew: each layer's group, the nodes in it before the
     // roads (medians) and after them (gores, intersections, markings), each
     // road's nodes, and each road's line targets, so a partial render can
@@ -2709,6 +3045,7 @@
       if (pendingChange) change = change && mergeChange(pendingChange, change) || pendingChange;
       pendingChange = null;
       const sheet = sheets.selected;
+      noseEdgeCache = null;
       if(sheet?.roads?.some(r=>curveAngle(r)!=null)){syncRoadCurves(sheet);change=null;}
       let partial = change && drawn?.sheet === sheet && sheet.inchesPerPixel && drawn.layers.pavement.parentNode === sheet.roadLayer
         ? changedRoads(sheet, change) : null;
@@ -2740,13 +3077,15 @@
           for (const road of sheet.roads) if (!partial || partial.has(road.id)) targets.set(road.id, roadTargets(sheet, road, solved));
           for (const id of targets.keys()) if (!roadOf(sheet, id)) targets.delete(id);
           window.StripeMaker.longitudinal.begin(sheet, () => [
-            ...[...targets.values()].flat(), ...(window.StripeMaker.intersections?.lineTargets?.(sheet, solved) ?? [])]);
+            ...[...targets.values()].flat(), ...pavementTargets(sheet, solved), ...(window.StripeMaker.intersections?.lineTargets?.(sheet, solved) ?? [])]);
         }
         if (sheet.inchesPerPixel) {
           // Medians go under the roads, so road pavement always shows over them.
+          drawShoulders(sheet, solved, before);
           sheet.medians.forEach(median => drawMedian(sheet, median, before, solved));
           const partner = pairOf(sheet, selectedRoad);
-          for (const road of sheet.roads) {
+          // Sidewalks go under every road, so a road crossing one covers it.
+          for (const road of [...sheet.roads.filter(isSidewalk), ...sheet.roads.filter(r => !isSidewalk(r))]) {
             if (partial && !partial.has(road.id)) continue;
             const className = road === selectedRoad || road === partner ? "selected" : "";
             const next = (partial?paintRoad:drawRoad)(sheet, road, shapeOf(sheet, road, solved), partial ? groups() : roads, className, solved);
@@ -2776,6 +3115,23 @@
           }
         }
         if (sheet.inchesPerPixel) window.StripeMaker.intersections?.draw(sheet, after, solved);  // ground level
+        // Sidewalks cross intersection and roundabout medians (splitter
+        // islands, approach medians) on top of them, though roads and
+        // intersection pavement stay over sidewalks: a copy of every sidewalk,
+        // clipped to those islands, goes just above them.
+        if (sheet.inchesPerPixel && sheet.roads.some(isSidewalk)) {
+          const islands = [...after.pavement.querySelectorAll("[data-island]")].filter(n => !n.closest("clipPath"));
+          if (islands.length) {
+            const id = `sidewalk-islands-${sheet.id}`, clip = document.createElementNS(SVG, "clipPath");
+            clip.id = id;
+            for (const island of islands) { const p = document.createElementNS(SVG, "path"); p.setAttribute("d", island.getAttribute("d")); clip.append(p); }
+            const over = document.createElementNS(SVG, "g");
+            over.setAttribute("clip-path", `url(#${id})`);
+            over.classList.add("sidewalksOverIslands");
+            for (const road of sheet.roads) if (isSidewalk(road)) { const band = nodes.get(road.id)?.band; if (band) over.append(band.cloneNode()); }
+            after.pavement.append(clip, over);
+          }
+        }
         if(sheet.inchesPerPixel){
           const areas=medianEdgeCuts(sheet,solved,false);
           if(areas.length){
@@ -2932,12 +3288,15 @@
     }
     // The node (css/menus.css .roadNode) in its road's color.
     const nodeIcons = new Map();
-    function nodeIcon(color) {
-      if (!nodeIcons.has(color)) {
-        const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><circle cx='12' cy='12' r='10' fill='#252628' fill-opacity='.55' stroke='#252628' stroke-width='4'/><circle cx='12' cy='12' r='10' fill='none' stroke='${color}' stroke-width='2'/><path d='M6.5 12h10M12.5 7.5L17 12l-4.5 4.5' fill='none' stroke='${color}' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/></svg>`;
-        nodeIcons.set(color, `url("data:image/svg+xml,${encodeURIComponent(svg)}")`);
+    // Sidewalks have no direction of travel: a dot instead of the arrow.
+    function nodeIcon(color, plain = false) {
+      const key = `${color}${plain ? ":plain" : ""}`;
+      if (!nodeIcons.has(key)) {
+        const mark = plain ? `<circle cx='12' cy='12' r='3.5' fill='${color}'/>` : `<path d='M6.5 12h10M12.5 7.5L17 12l-4.5 4.5' fill='none' stroke='${color}' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/>`;
+        const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><circle cx='12' cy='12' r='10' fill='#252628' fill-opacity='.55' stroke='#252628' stroke-width='4'/><circle cx='12' cy='12' r='10' fill='none' stroke='${color}' stroke-width='2'/>${mark}</svg>`;
+        nodeIcons.set(key, `url("data:image/svg+xml,${encodeURIComponent(svg)}")`);
       }
-      return nodeIcons.get(color);
+      return nodeIcons.get(key);
     }
     // Only the given road ids' nodes, when only those roads changed.
     function drawOverlay(solved = sheets.selected && solve(sheets.selected), only = null) {
@@ -2964,10 +3323,11 @@
               button.classList.toggle("laneSelected", road === selectedRoad && selectedLane?.e === e && selectedLane.lane === lane);
               const shape = shapeOf(sheet, road, solved);
               const tapered = shape.tapers.has(`${e}:${lane}`);
-              button.setAttribute("aria-label", `Road ${road.id}, lane ${lane + 1} ${window.StripeMaker.traffic.incoming(Boolean(e)) ? "end" : "start"}${tapered ? (window.StripeMaker.traffic.incoming(Boolean(e)) ? ", lane drop taper" : ", lane add taper") : ""}`);
+              if (isSidewalk(road)) button.setAttribute("aria-label", `${road.sidewalk === "path" ? "Shared use path" : "Sidewalk"} ${road.id} ${e ? "end" : "start"}`);
+              else button.setAttribute("aria-label", `Road ${road.id}, lane ${lane + 1} ${window.StripeMaker.traffic.incoming(Boolean(e)) ? "end" : "start"}${tapered ? (window.StripeMaker.traffic.incoming(Boolean(e)) ? ", lane drop taper" : ", lane add taper") : ""}`);
               button.setAttribute("aria-expanded", String(button === menuNode?.button));
               const color = colors.get(key);
-              button.style.backgroundImage = color ? nodeIcon(color) : "";
+              button.style.backgroundImage = color ? nodeIcon(color, isSidewalk(road)) : "";
               const at = place(button, nodePoint(sheet, road, e, lane, solved));
               const inward = inwardAt(shape.line, e);
               const travel = laneHeading(sheet, shape, e, lane);
@@ -3113,7 +3473,7 @@
       return (laneAddButtons[i] = button);
     }
     function drawLaneAdds(sheet, solved) {
-      const road = !overlay.hidden && !drawing && !medianDraw && selectedRoad && sheet?.roads.includes(selectedRoad) ? selectedRoad : null;
+      const road = !overlay.hidden && !drawing && !medianDraw && selectedRoad && !isSidewalk(selectedRoad) && sheet?.roads.includes(selectedRoad) ? selectedRoad : null;
       const partner = road && pairOf(sheet, road);
       const targets = !road ? [] : partner ? [[road, "R"], [partner, "R"]] : [[road, "L"], [road, "R"]];
       laneAddButtons.forEach((button, i) => { button.hidden = i >= targets.length; });
@@ -3469,13 +3829,37 @@
     // The preview follows a road's edge between points on it, like the median will.
     function drawMedianOverlay(sheet, solved) {
       const show = !overlay.hidden && medianDraw;
-      const points = show ? [...medianDraw.points, ...(medianDraw.cursor ? [medianDraw.cursor] : [])] : [];
-      const legs = points.length > 1 ? medianLegs(sheet, solved ?? solve(sheet), points) : points.map(p => [p]);
       const screen = path => path.map(p => sheets.toScreen(p)).map(p => `${p.x},${p.y}`).join(" ");
-      medianPreview.setAttribute("points", screen([...legs.slice(0, -1).flat(), ...points.slice(-1)]));
-      medianClosing.setAttribute("visibility", points.length > 2 ? "visible" : "hidden");
-      if (points.length > 2) medianClosing.setAttribute("points", screen([...legs.at(-1), points[0]]));
-      medianPreviewPoints.replaceChildren(...(show ? medianDraw.points : []).map(p => {
+      const filling = Boolean(show && fillOffer());
+      workspace.classList.toggle("medianFill", filling);
+      // Movement edges inside intersections; click their crossings for corners.
+      medianMovementGuides.replaceChildren(...(show && !filling && !medianDraw.pavement ? movementEdges(sheet, solved) : []).map(edge => {
+        const line = document.createElementNS(SVG, "polyline");
+        line.setAttribute("points", screen(edge.points));
+        return line;
+      }));
+      if (filling) {
+        // Paint bucket preview: the area a click would fill.
+        const area = medianDraw.area?.raw ?? [];
+        medianPreview.setAttribute("points", screen(area));
+        medianClosing.setAttribute("visibility", area.length > 2 ? "visible" : "hidden");
+        if (area.length > 2) medianClosing.setAttribute("points", screen([area.at(-1), area[0]]));
+      } else {
+        const points = show ? [...medianDraw.points, ...(medianDraw.cursor ? [medianDraw.cursor] : [])] : [];
+        const legs = points.length > 1 ? medianLegs(sheet, solved ?? solve(sheet), points) : points.map(p => [p]);
+        // Legs along a shared movement edge follow it, as the median will.
+        if (points.length > 1) {
+          const edges = new Map(movementEdges(sheet, solved).map(e => [e.key, e]));
+          points.forEach((p, i) => {
+            const leg = sharedLeg(p, points[(i + 1) % points.length]), edge = leg && edges.get(leg.key);
+            if (edge && legs[i]) legs[i] = edgeStretch(edge.points, leg.s0, leg.s1).slice(0, -1);
+          });
+        }
+        medianPreview.setAttribute("points", screen([...legs.slice(0, -1).flat(), ...points.slice(-1)]));
+        medianClosing.setAttribute("visibility", points.length > 2 ? "visible" : "hidden");
+        if (points.length > 2) medianClosing.setAttribute("points", screen([...legs.at(-1), points[0]]));
+      }
+      medianPreviewPoints.replaceChildren(...(show && !filling ? medianDraw.points : []).map(p => {
         const at = sheets.toScreen(p);
         const mark = document.createElementNS(SVG, "circle");
         Object.entries({ cx: at.x, cy: at.y, r: 4 }).forEach(([key, value]) => mark.setAttribute(key, value));
@@ -3490,14 +3874,14 @@
         const shared = sharedPoints(sheet, median.points[i]).length > 1;
         button.classList.toggle("shared", shared);
         button.setAttribute("aria-label", `Median point ${i + 1} of ${count}${shared ? ", shared with another median" : ""}`);
-        button.title = median.points[i].on ? "Anchored to a roadway edge. Drag away to make a free point."
+        button.title = median.points[i].on ? "Anchored to a roadway edge. Double-click or press Enter to curve it; drag away to make a free point."
           : "Double-click or press Enter to switch between a corner and a Bézier point. Drag the round handles to shape the curve.";
         button.setAttribute("aria-description", button.title);
       });
       medianControlLines.replaceChildren();
       const visible = new Set();
       median?.points?.forEach((p,index) => {
-        if (p.on || !p.curve) return;
+        if (!p.curve) return;
         for (const side of ['in','out']) {
           const key = `${index}:${side}`; visible.add(key);
           if (!medianControls.has(key)) medianControls.set(key, medianCurveButton(index,side));
@@ -3508,13 +3892,30 @@
           medianControlLines.append(line);
         }
       });
+      // A round handle just inside each sharp corner rounds its nose.
+      if (median && median.type !== "painted") {
+        const outline = medianOutline(sheet, solved ?? solve(sheet), median.points);
+        median.points.forEach((p, index) => {
+          if (p.curve) return;
+          const i = outline.findIndex(q => samePoint(q, p)), corner = i >= 0 && window.StripeMaker.intersectionGeometry.noseCorner(outline, i);
+          if (!corner) return;
+          const key = `${index}:nose`; visible.add(key);
+          if (!medianControls.has(key)) medianControls.set(key, medianNoseButton(index));
+          const button = medianControls.get(key), setback = feetToPixels(sheet, p.nose?.setback ?? 0);
+          const gap = Math.max(NOSE_HANDLE_PIXELS / sheet.view.scale, setback);
+          button.axis = corner.axis;
+          place(button, { x: p.x + corner.axis.x * gap, y: p.y + corner.axis.y * gap });
+          button.setAttribute("aria-label", `Median point ${index + 1} nose${p.nose?.setback > 0 ? `, rounded ${p.nose.setback} ft back` : ""}`);
+        });
+      }
       for (const [key,button] of medianControls) if (!visible.has(key)) { button.remove(); medianControls.delete(key); }
     }
     function toggleMedianCurve(index) {
       const median = medianOf(sheets.selected,selectedMedian), p = median?.points[index];
-      if (!p || p.on) return;
+      if (!p) return;
       if (p.curve) delete p.curve;
       else {
+        delete p.nose;
         const prev = median.points[(index+median.points.length-1)%median.points.length], next = median.points[(index+1)%median.points.length];
         const tangent = unit({x:next.x-prev.x,y:next.y-prev.y});
         const length = Math.min(Math.hypot(p.x-prev.x,p.y-prev.y),Math.hypot(next.x-p.x,next.y-p.y))/3;
@@ -3522,6 +3923,81 @@
         p.curve = {in:{x:-tangent.x*length,y:-tangent.y*length},out:{x:tangent.x*length,y:tangent.y*length}};
       }
       changed();
+    }
+    // One setback and gore paint per rounded corner. Rebuilt only when the
+    // set of rounded corners changes, so typing keeps its focus.
+    function renderMedianNoses(median) {
+      const list = median && median.type !== "painted" ? median.points.flatMap((p, index) => p.nose?.setback > 0 && !p.curve ? [{ p, index }] : []) : [];
+      const signature = `${median?.id}:${list.map(({ index }) => index).join(",")}`;
+      if (medianNoseFields.dataset.signature === signature) {
+        for (const { p, index } of list) {
+          const setback = document.getElementById(`medianNose${index}`), paint = document.getElementById(`medianNosePaint${index}`);
+          if (setback && document.activeElement !== setback) setback.value = p.nose.setback;
+          if (paint && document.activeElement !== paint) paint.value = p.nose.paint ?? "yellow";
+        }
+        return;
+      }
+      medianNoseFields.dataset.signature = signature;
+      medianNoseFields.replaceChildren(...list.flatMap(({ index }) => {
+        const row = (label, input) => {
+          const div = document.createElement("div"), name = document.createElement("label");
+          div.className = "fieldRow"; name.htmlFor = input.id; name.textContent = label;
+          div.append(name, input); return div;
+        };
+        const point = () => medianOf(sheets.selected, selectedMedian)?.points[index];
+        const setback = document.createElement("input");
+        Object.assign(setback, { id: `medianNose${index}`, type: "number", min: 0, max: 500, step: 0.1, value: point()?.nose?.setback ?? 0 });
+        setback.addEventListener("change", () => {
+          const p = point(), feet = Number(setback.value);
+          if (!p || !setback.checkValidity()) return setback.reportValidity();
+          setMedianNose(p, feet); changed();
+        });
+        const paint = document.createElement("select");
+        paint.id = `medianNosePaint${index}`;
+        for (const [value, text] of [["white", "White chevrons"], ["yellow", "Yellow diagonals"], ["none", "Unpainted"]]) paint.append(new Option(text, value));
+        paint.value = point()?.nose?.paint ?? "yellow";
+        paint.addEventListener("change", () => { const p = point(); if (p?.nose) { p.nose.paint = paint.value; changed(); } });
+        return [row(`Point ${index + 1} nose setback (ft)`, setback), row(`Point ${index + 1} gore`, paint)];
+      }));
+    }
+    function setMedianNose(point, setback) {
+      setback = Math.round(Math.max(0, setback) * 10) / 10;
+      if (!(setback > 0)) delete point.nose;
+      else point.nose = { paint: "yellow", ...point.nose, setback };
+    }
+    function medianNoseButton(index) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'roadControl medianNoseControl';
+      button.dataset.index = index;
+      button.setAttribute('aria-keyshortcuts','ArrowUp ArrowDown ArrowLeft ArrowRight Delete');
+      button.title = 'Drag back to round this corner; the area ahead of it is painted as a gore. Arrow keys change the setback; Delete makes it sharp again.';
+      button.setAttribute('aria-description', button.title);
+      const target = () => medianOf(sheets.selected,selectedMedian)?.points[index];
+      let start = null;
+      button.addEventListener('pointerdown',event=>{
+        const p = target();
+        if(event.button!==0||!p)return;event.stopPropagation();button.setPointerCapture(event.pointerId);
+        start = { pointer: sheets.toImage(event.clientX,event.clientY), setback: p.nose?.setback ?? 0, axis: button.axis };
+      });
+      button.addEventListener('pointermove',event=>{
+        const p = target();
+        if(!start||!p||!button.hasPointerCapture(event.pointerId))return;
+        const at = sheets.toImage(event.clientX,event.clientY);
+        const along = (at.x-start.pointer.x)*start.axis.x+(at.y-start.pointer.y)*start.axis.y;
+        setMedianNose(p, start.setback + along / feetToPixels(sheets.selected,1));
+        renderMedianSoon();
+      });
+      const finish=event=>{if(start&&button.hasPointerCapture(event.pointerId)){button.releasePointerCapture(event.pointerId);start=null;changed();}};
+      button.addEventListener('pointerup',finish);button.addEventListener('pointercancel',finish);
+      button.addEventListener('dblclick',event=>event.stopPropagation());
+      button.addEventListener('keydown',event=>{
+        const p = target(), step = {ArrowUp:1,ArrowRight:1,ArrowDown:-1,ArrowLeft:-1}[event.key];
+        if(!p)return;
+        if(step){event.preventDefault();event.stopPropagation();setMedianNose(p,(p.nose?.setback??0)+step*(event.shiftKey?10:1));changed();}
+        else if((event.key==='Delete'||event.key==='Backspace')&&p.nose){event.preventDefault();event.stopPropagation();delete p.nose;changed();}
+      });
+      // Beneath the square point handles, which keep priority where they meet.
+      overlay.insertBefore(button, medianPoints[0] ?? null); return button;
     }
     function medianCurveButton(index,side) {
       const button = document.createElement('button');
@@ -3532,7 +4008,7 @@
       button.title = 'Drag to shape the curve. Hold Option/Alt to adjust this handle independently.';
       const target = () => medianOf(sheets.selected,selectedMedian)?.points[index];
       const move = (to,independent) => {
-        const p = target(); if (!p?.curve || p.on) return;
+        const p = target(); if (!p?.curve) return;
         const v = {x:to.x-p.x,y:to.y-p.y}, other = side==='in'?'out':'in', length = Math.hypot(v.x,v.y);
         if (!independent && length>1e-6) {
           const scale = Math.hypot(p.curve[other].x,p.curve[other].y)/length;
@@ -3575,7 +4051,6 @@
         moving.forEach(p => {
           Object.assign(p, { x: goal.x, y: goal.y, on: goal.on && { ...goal.on } });
           if (!p.on) delete p.on;
-          else delete p.curve;
         });
         // Apply every snap/point edit above; coalesce only the drawing work.
         // Release/cancel calls changed(), which flushes the final full render.
@@ -3619,16 +4094,16 @@
       if(!best)return false;
       const next={x:best.at.x,y:best.at.y};
       const p=best.median.points[best.index],q=best.median.points[(best.index+1)%best.median.points.length];
-      const curved=(!p.on&&p.curve)||(!q.on&&q.curve);
+      const curved=p.curve||q.curve;
       if(curved) {
         // Split the cubic itself so adding a point does not reshape the median.
         const t=best.at.s/best.segments,lerp=(a,b)=>({x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t});
-        const a=!p.on&&p.curve?{x:p.x+p.curve.out.x,y:p.y+p.curve.out.y}:p;
-        const b=!q.on&&q.curve?{x:q.x+q.curve.in.x,y:q.y+q.curve.in.y}:q;
+        const a=p.curve?{x:p.x+p.curve.out.x,y:p.y+p.curve.out.y}:p;
+        const b=q.curve?{x:q.x+q.curve.in.x,y:q.y+q.curve.in.y}:q;
         const u=lerp(p,a),v=lerp(a,b),w=lerp(b,q),l=lerp(u,v),r=lerp(v,w),at=lerp(l,r);
         Object.assign(next,at,{curve:{in:{x:l.x-at.x,y:l.y-at.y},out:{x:r.x-at.x,y:r.y-at.y}}});
-        if(!p.on&&p.curve)p.curve.out={x:u.x-p.x,y:u.y-p.y};
-        if(!q.on&&q.curve)q.curve.in={x:w.x-q.x,y:w.y-q.y};
+        if(p.curve)p.curve.out={x:u.x-p.x,y:u.y-p.y};
+        if(q.curve)q.curve.in={x:w.x-q.x,y:w.y-q.y};
       }
       // A point on a curved road boundary keeps its anchor, so inserting it
       // cannot straighten the outline and it continues to follow road edits.
@@ -3666,7 +4141,7 @@
       drawing = null;
       snapTarget = null;
       selectMedian(null);
-      medianDraw = { points: [], cursor: null };
+      medianDraw = { points: [], cursor: null, pavement: defaults.medianType === "pavement" };
       render();
     }
     // Three or more points close the outline; fewer cancel it.
@@ -3676,13 +4151,8 @@
       medianDraw = null;
       snapTarget = null;
       if (!sheet || points.length < 3) return render();
-      const median = {
-        id: nextId(sheet.medians), type: defaults.medianType, spacing: defaults.medianSpacing,
-        color: defaults.medianColor, lean: defaults.medianLean, hideEdgeLines:Boolean(defaults.medianHideEdgeLines), points,
-      };
-      sheet.medians.push(median);
-      selectMedian(median.id);
-      changed();
+      if (placeIntersectionMedian(sheet, points)) return;
+      placeMedian(sheet, points.map(({ crossing, edges, ...p }) => p));
     }
     function removeMedian() {
       const sheet = sheets.selected;
@@ -3690,9 +4160,572 @@
       selectedMedian = null;
       changed();
     }
+    // Paint bucket: the unpaved area enclosed by pavement around `point`.
+    // Pavement (roads, marked gores, intersections), their islands and other
+    // medians are rasterized around the point (each slightly dilated so
+    // touching pavements leave no seam) and flood-filled from it. A fill that
+    // reaches the window's border is open; the window grows before giving up.
+    // The filled area's boundary is traced, simplified, and its points snapped
+    // onto the actual pavement edges and corners as anchored median points,
+    // so the outline follows those edges exactly and moves with the roads.
+    // Cell sizes are tried finest first; a fill of more than FILL_MAX_CELLS
+    // cells retries with the next size, and one reaching FILL_REACH_FEET from
+    // the click is open (editor policies, not design values).
+    const FILL_CELLS = 512, FILL_FINE_CELLS = 1024, FILL_TILE = 256, FILL_MAX_CELLS = 1 << 20;
+    const FILL_CELL_FEET = [0.5, 1, 2, 4, 8], FILL_FINEST_FEET = 0.25, FILL_REACH_FEET = 4000;
+    let fillCanvas = null;
+    // Dead ends close a fill too: two free road ends (each alone at its joint,
+    // with no links) whose end caps line up across a gap, such as both sides of
+    // a divided road ending, are joined by a segment between their facing cap
+    // corners. Caps within 15° of parallel, with the gap along the cap line
+    // and at most 300 ft wide (editor policies, not design values).
+    const CLOSURE_ANGLE = Math.cos(15 * Math.PI / 180), CLOSURE_FEET = 300;
+    function endCapClosures(sheet, solved) {
+      if (solved.endCapClosures) return solved.endCapClosures;
+      const { byKey } = pavementEdges(sheet, solved), count = new Map();
+      for (const road of sheet.roads) for (const end of road.ends) count.set(end.joint, (count.get(end.joint) ?? 0) + 1);
+      const caps = sheet.roads.flatMap(road => road.ends.flatMap((end, e) => {
+        const joint = jointOf(sheet, end.joint), cap = byKey.get(`${road.id}:${e ? "E" : "S"}`);
+        if (!joint || count.get(end.joint) !== 1 || joint.links?.length || !cap || cap.length < 2) return [];
+        const a = cap[0], b = cap.at(-1), length = Math.hypot(b.x - a.x, b.y - a.y);
+        return length ? [{ road: road.id, a, b, u: { x: (b.x - a.x) / length, y: (b.y - a.y) / length } }] : [];
+      }));
+      const limit = feetToPixels(sheet, CLOSURE_FEET), closures = [];
+      for (const cap of caps) {
+        let best = null;
+        for (const other of caps) {
+          if (other === cap || other.road === cap.road || Math.abs(dot(cap.u, other.u)) < CLOSURE_ANGLE) continue;
+          for (const p of [cap.a, cap.b]) for (const q of [other.a, other.b]) {
+            const gap = Math.hypot(q.x - p.x, q.y - p.y);
+            if (!gap || gap > limit || Math.abs(((q.x - p.x) * cap.u.x + (q.y - p.y) * cap.u.y) / gap) < CLOSURE_ANGLE) continue;
+            if (!best || gap < best.gap) best = { gap, p, q };
+          }
+        }
+        if (best && !closures.some(c => samePoint(c[0], best.q) && samePoint(c[1], best.p))) closures.push([best.p, best.q]);
+      }
+      return (solved.endCapClosures = closures);
+    }
+    // Adding a median offers the paint bucket wherever the pointer is in (or
+    // within FILL_SNAP_PIXELS of) an area closed in by pavement, and corner
+    // picking everywhere else; the first corner commits to corners.
+    const FILL_SNAP_PIXELS = 10;
+    const fillOffer = () => Boolean(medianDraw && !medianDraw.points.length && medianDraw.area);
+    const workspaceOrigin = () => { const r = document.querySelector("#previewStage")?.getBoundingClientRect(); return { x: r?.left ?? 0, y: r?.top ?? 0 }; };
+    function nearArea(raw, point, radius) {
+      return insidePolygon(point, raw) || (nearestOn([...raw, raw[0]], point)?.distance ?? Infinity) <= radius;
+    }
+    // Checked once a frame while the pointer moves; an area found stays while
+    // the pointer is near it, and a spot without one is rechecked only after
+    // the pointer moves 8 px.
+    function checkFill(sheet) {
+      const radius = FILL_SNAP_PIXELS / sheet.view.scale;
+      if (medianDraw.area && nearArea(medianDraw.area.raw, medianDraw.pointer, radius)) return;
+      medianDraw.area = null;
+      const last = medianDraw.checked && sheets.toScreen(medianDraw.checked), now = sheets.toScreen(medianDraw.pointer);
+      if (last && Math.hypot(now.x - last.x, now.y - last.y) < 8) return;
+      if (!medianDraw.pending) medianDraw.pending = requestAnimationFrame(() => {
+        if (!medianDraw) return;
+        medianDraw.pending = null;
+        if (medianDraw.points.length || !medianDraw.pointer) return;
+        const at = medianDraw.pointer, found = enclosedArea(sheet, at, FILL_SNAP_PIXELS / sheet.view.scale);
+        medianDraw.checked = at;
+        medianDraw.area = found.points ? { points: found.points, raw: medianOutline(sheet, solve(sheet), found.points) } : null;
+        drawOverlay(); updatePanel();
+      });
+    }
+    function enclosedArea(sheet, point, radius = 0) {
+      const solved = solve(sheet), { paved, holes, corners, edges } = pavementEdges(sheet, solved), closures = endCapClosures(sheet, solved);
+      const medians = sheet.medians.filter(m => m.points.length > 2).map(m => medianOutline(sheet, solved, m.points));
+      if (medians.some(outline => insidePolygon(point, outline)) || holes.some(area => insideArea(area, point))) return { reason: "median" };
+      fillCanvas ??= document.createElement("canvas");
+      const ctx = fillCanvas.getContext("2d", { willReadFrequently: true });
+      const shapes = [...paved.map(a => a.points), ...holes.map(a => a.points), ...medians].filter(polygon => polygon.length > 2)
+        .map(polygon => ({ polygon, box: polygon.reduce((b, p) => ({ x0: Math.min(b.x0, p.x), y0: Math.min(b.y0, p.y), x1: Math.max(b.x1, p.x), y1: Math.max(b.y1, p.y) }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity }) }));
+      // Rasterize the barriers into a W×H cell window at (x0, y0): alpha > 0 is
+      // covered. Each shape is stroked 1.5 cells wide so touching pavements
+      // leave no seam.
+      const raster = (x0, y0, cell, W, H) => {
+        fillCanvas.width = W; fillCanvas.height = H;
+        ctx.setTransform(1 / cell, 0, 0, 1 / cell, -x0 / cell, -y0 / cell);
+        ctx.fillStyle = ctx.strokeStyle = "#000";
+        ctx.lineWidth = 1.5 * cell;
+        ctx.lineJoin = "round";
+        const pad = 2 * cell, x1 = x0 + W * cell, y1 = y0 + H * cell;
+        for (const { polygon, box } of shapes) {
+          if (box.x1 < x0 - pad || box.x0 > x1 + pad || box.y1 < y0 - pad || box.y0 > y1 + pad) continue;
+          ctx.beginPath();
+          polygon.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+          ctx.closePath(); ctx.fill(); ctx.stroke();
+        }
+        for (const [p, q] of closures) { ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke(); }
+        return ctx.getImageData(0, 0, W, H).data;
+      };
+      // Within `radius` of the pointer, start from the nearest open cell (one
+      // with open cells all round), so a strip a few feet wide is easy to hit.
+      if (radius > 0) {
+        const cell = Math.max(feetToPixels(sheet, FILL_CELL_FEET[0]), radius / 100), n = Math.ceil(radius / cell) + 2, W = 2 * n + 1;
+        const x0 = point.x - (n + 0.5) * cell, y0 = point.y - (n + 0.5) * cell, pixels = raster(x0, y0, cell, W, W);
+        const open = (x, y) => x >= 0 && y >= 0 && x < W && y < W && !pixels[(y * W + x) * 4 + 3];
+        let best = null;
+        for (let y = 1; y < W - 1; y++) for (let x = 1; x < W - 1; x++) {
+          const d = Math.hypot(x - n, y - n) * cell;
+          if (d > radius || (best && d >= best.d)) continue;
+          let clear = true;
+          for (let dy = -1; dy <= 1 && clear; dy++) for (let dx = -1; dx <= 1 && clear; dx++) clear = open(x + dx, y + dy);
+          if (clear) best = { d, x: x0 + (x + 0.5) * cell, y: y0 + (y + 0.5) * cell };
+        }
+        if (best) point = { x: best.x, y: best.y };
+      }
+      if (paved.some(area => insideArea(area, point))) return { reason: "paved" };
+      // Flood-fill one window; null when the fill leaks out, false when the
+      // clicked cell is already covered.
+      const fillWindow = (x0, y0, cell, W, H) => {
+        const pixels = raster(x0, y0, cell, W, H), filled = new Uint8Array(W * H);
+        const sx = Math.floor((point.x - x0) / cell), sy = Math.floor((point.y - y0) / cell), start = sy * W + sx;
+        if (sx < 1 || sy < 1 || sx >= W - 1 || sy >= H - 1) return null;
+        if (pixels[start * 4 + 3]) return false;
+        const stack = [start];
+        filled[start] = 1;
+        while (stack.length) {
+          const i = stack.pop(), x = i % W, y = (i - x) / W;
+          if (x === 0 || y === 0 || x === W - 1 || y === H - 1) return null;
+          for (const j of [i - 1, i + 1, i - W, i + W]) if (!filled[j] && !pixels[j * 4 + 3]) { filled[j] = 1; stack.push(j); }
+        }
+        return filled;
+      };
+      // Flood-fill fine cells from the clicked one, rasterizing square tiles
+      // only as the fill reaches them, so long narrow areas (a few feet wide
+      // and a thousand long) keep their resolution. Returns the filled window,
+      // false when the clicked cell is covered, null past FILL_REACH_FEET, and
+      // "large" past FILL_MAX_CELLS (the caller retries with larger cells).
+      const reach = feetToPixels(sheet, FILL_REACH_FEET);
+      const fillTiles = cell => {
+        const T = FILL_TILE, R = Math.ceil(reach / cell), tiles = new Map();
+        let last = null, lastKey = NaN;
+        const tile = (tx, ty) => {
+          const key = tx * 65536 + ty;
+          if (key === lastKey) return last;
+          let t = tiles.get(key);
+          if (!t) {
+            const pixels = raster(point.x + tx * T * cell, point.y + ty * T * cell, cell, T, T), blocked = new Uint8Array(T * T);
+            for (let i = 0; i < T * T; i++) blocked[i] = pixels[i * 4 + 3] ? 1 : 0;
+            tiles.set(key, t = { tx, ty, blocked, filled: new Uint8Array(T * T) });
+          }
+          lastKey = key;
+          return (last = t);
+        };
+        const first = tile(0, 0);
+        if (first.blocked[0]) return false;
+        first.filled[0] = 1;
+        const stack = [0, 0], lo = { x: 0, y: 0 }, hi = { x: 0, y: 0 };
+        let count = 1, overflow = null;
+        const visit = (x, y) => {
+          if (x < -R || x > R || y < -R || y > R) return (overflow = "open");
+          const tx = Math.floor(x / T), ty = Math.floor(y / T), t = tile(tx, ty), i = (y - ty * T) * T + (x - tx * T);
+          if (t.filled[i] || t.blocked[i]) return;
+          t.filled[i] = 1;
+          if (++count > FILL_MAX_CELLS) return (overflow = "large");
+          if (x < lo.x) lo.x = x; else if (x > hi.x) hi.x = x;
+          if (y < lo.y) lo.y = y; else if (y > hi.y) hi.y = y;
+          stack.push(x, y);
+        };
+        while (stack.length && !overflow) {
+          const y = stack.pop(), x = stack.pop();
+          visit(x - 1, y); visit(x + 1, y); visit(x, y - 1); visit(x, y + 1);
+        }
+        if (overflow) return overflow === "open" ? null : "large";
+        // Copy into one window with an empty border cell all round.
+        const W = hi.x - lo.x + 3, H = hi.y - lo.y + 3, filled = new Uint8Array(W * H);
+        for (const t of tiles.values()) for (let i = 0; i < T * T; i++) {
+          if (!t.filled[i]) continue;
+          const x = t.tx * T + (i % T), y = t.ty * T + Math.floor(i / T);
+          filled[(y - lo.y + 1) * W + (x - lo.x + 1)] = 1;
+        }
+        return { filled, W, H, x0: point.x + (lo.x - 1) * cell, y0: point.y + (lo.y - 1) * cell };
+      };
+      // A quick coarse window first: barriers only grow at coarser cells, so a
+      // fill leaking out of it is open at any resolution.
+      if (fillWindow(point.x - reach, point.y - reach, 2 * reach / FILL_CELLS, FILL_CELLS, FILL_CELLS) === null) return { reason: "open" };
+      for (const feet of FILL_CELL_FEET) {
+        let cell = feetToPixels(sheet, feet), found = fillTiles(cell);
+        if (found === null) return { reason: "open" };
+        if (found === false) return { reason: feet === FILL_CELL_FEET[0] ? "edge" : "open" };
+        if (found === "large") continue;
+        let { filled, W, H, x0, y0 } = found;
+        // Refine on a window fitted to the area, so narrow tips fill too.
+        const box = { x: x0 - 2 * cell, y: y0 - 2 * cell, w: (W + 4) * cell, h: (H + 4) * cell };
+        const fine = Math.max(feetToPixels(sheet, FILL_FINEST_FEET), Math.max(box.w, box.h) / FILL_FINE_CELLS);
+        if (fine < cell * .75) {
+          const w = Math.ceil(box.w / fine) + 1, h = Math.ceil(box.h / fine) + 1, refined = fillWindow(box.x, box.y, fine, w, h);
+          if (refined) [filled, cell, x0, y0, W, H] = [refined, fine, box.x, box.y, w, h];
+        }
+        const outline = simplifyClosed(traceCells(filled, W, H).map(v => ({ x: x0 + v.x * cell, y: y0 + v.y * cell })), 1.5 * cell);
+        // Snap within the dilation and staircase error: corners first.
+        const tolerance = 3 * cell, points = [];
+        for (const v of outline) {
+          let best = null;
+          for (const c of corners) {
+            const distance = Math.hypot(c.x - v.x, c.y - v.y);
+            if (distance <= tolerance && (!best || distance < best.distance)) best = { x: c.x, y: c.y, on: c.on, distance };
+          }
+          if (!best) {
+            const near = edges.map(edge => ({ edge, at: nearestOn(edge, v) })).filter(n => n.at && n.at.distance <= tolerance)
+              .sort((a, b) => a.at.distance - b.at.distance);
+            // Two different edges close by meet at a pinch point: use their
+            // crossing (as snapMedian does), anchored to both.
+            for (let i = 0; i < near.length && !best; i++) for (let j = i + 1; j < near.length && !best; j++) {
+              const [a, b] = [near[i], near[j]];
+              if (medianAnchorKey(a.edge.on ?? {}) === medianAnchorKey(b.edge.on ?? {})) continue;
+              const segment = ({ edge, at }) => { const k = Math.min(Math.floor(at.s), edge.length - 2); return [edge[k], edge[k + 1], k]; };
+              const [p, p2, ka] = segment(a), [q, q2, kb] = segment(b), u = { x: p2.x - p.x, y: p2.y - p.y }, w = { x: q2.x - q.x, y: q2.y - q.y };
+              const den = u.x * w.y - u.y * w.x;
+              if (Math.abs(den) < 1e-9 * Math.hypot(u.x, u.y) * Math.hypot(w.x, w.y)) continue;
+              const t = ((q.x - p.x) * w.y - (q.y - p.y) * w.x) / den, f = ((q.x - p.x) * u.y - (q.y - p.y) * u.x) / den;
+              const x = { x: p.x + u.x * t, y: p.y + u.y * t };
+              if (Math.hypot(x.x - v.x, x.y - v.y) > 2 * tolerance) continue;
+              const on = a.edge.on && { ...a.edge.on, f: fractionAt(a.edge, ka + Math.max(0, Math.min(1, t))),
+                ...(b.edge.on ? { crossing: { ...b.edge.on, f: fractionAt(b.edge, kb + Math.max(0, Math.min(1, f))) } } : {}) };
+              best = { ...x, on, distance: 0 };
+            }
+            if (!best && near.length) {
+              const { edge, at } = near[0];
+              best = { x: at.x, y: at.y, on: edge.on && { ...edge.on, f: fractionAt(edge, at.s) }, distance: at.distance };
+            }
+          }
+          const q = best ? { x: best.x, y: best.y, ...(best.on ? { on: { ...best.on } } : {}) } : { x: v.x, y: v.y };
+          if (!points.length || !samePoint(points.at(-1), q)) points.push(q);
+        }
+        if (points.length > 1 && samePoint(points[0], points.at(-1))) points.pop();
+        return points.length > 2 ? { points } : { reason: "small" };
+      }
+      return { reason: "open" };
+    }
+    // Boundary of the 4-connected filled cells, following cell edges with the
+    // area on the right; returns the turning vertices in cell coordinates.
+    function traceCells(filled, W, H) {
+      const inside = (x, y) => x >= 0 && y >= 0 && x < W && y < H && filled[y * W + x] === 1;
+      let first = filled.indexOf(1);
+      const sx = first % W, sy = (first - sx) / W;
+      const dirs = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+      // Pixels ahead-left / ahead-right of a vertex for each direction (E, S, W, N).
+      const ahead = [[[0, -1], [0, 0]], [[0, 0], [-1, 0]], [[-1, 0], [-1, -1]], [[-1, -1], [0, -1]]];
+      let x = sx, y = sy, d = 0, steps = 0;
+      const out = [];
+      do {
+        x += dirs[d][0]; y += dirs[d][1];
+        const [[lx, ly], [rx, ry]] = ahead[d];
+        // Area ahead on both sides: turn left; only on the right: straight on;
+        // not on the right: turn right (diagonal cells are not connected).
+        const next = inside(x + rx, y + ry) ? (inside(x + lx, y + ly) ? (d + 3) % 4 : d) : (d + 1) % 4;
+        if (next !== d) out.push({ x, y });
+        d = next;
+      } while ((x !== sx || y !== sy || d !== 0) && ++steps < 4 * W * H);
+      return out;
+    }
+    // Douglas–Peucker on a closed outline, split at its two farthest points.
+    function simplifyClosed(points, tolerance) {
+      if (points.length < 4) return points;
+      let far = 0;
+      points.forEach((p, i) => { if (Math.hypot(p.x - points[0].x, p.y - points[0].y) > Math.hypot(points[far].x - points[0].x, points[far].y - points[0].y)) far = i; });
+      const simplify = run => {
+        if (run.length < 3) return run;
+        const a = run[0], b = run.at(-1), length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        let index = 0, worst = 0;
+        for (let i = 1; i < run.length - 1; i++) {
+          const distance = Math.abs((b.x - a.x) * (a.y - run[i].y) - (a.x - run[i].x) * (b.y - a.y)) / length;
+          if (distance > worst) { worst = distance; index = i; }
+        }
+        return worst <= tolerance ? [a, b] : [...simplify(run.slice(0, index + 1)).slice(0, -1), ...simplify(run.slice(index))];
+      };
+      return [...simplify(points.slice(0, far + 1)).slice(0, -1), ...simplify([...points.slice(far), points[0]]).slice(0, -1)];
+    }
+    function placeMedian(sheet, points) {
+      if (defaults.medianType === "pavement") {
+        const median = { id: nextId(sheet.medians), type: "painted", color: "none", drivable: true, spacing: defaults.medianSpacing, lean: defaults.medianLean, hideEdgeLines: Boolean(defaults.medianHideEdgeLines), points };
+        sheet.medians.push(median);
+        selectMedian(median.id);
+        changed();
+        return;
+      }
+      const median = {
+        id: nextId(sheet.medians), type: defaults.medianType, spacing: defaults.medianSpacing,
+        color: defaults.medianColor, lean: defaults.medianLean, hideEdgeLines:Boolean(defaults.medianHideEdgeLines), points, ...(defaults.medianWhitePattern === 'diagonal' ? { whitePattern: 'diagonal' } : {}),
+        ...(defaults.medianType !== "painted" && defaults.medianPadding > 0 ? { padding: defaults.medianPadding, ...(defaults.medianPaddingPaint ? { paddingPaint: true } : {}) } : {}),
+      };
+      sheet.medians.push(median);
+      selectMedian(median.id);
+      changed();
+    }
+    // Movement path edges inside ordinary intersections (sheet pixels): guides
+    // while drawing a median, whose crossings are median corner snaps.
+    function movementEdges(sheet, solved) {
+      const I = window.StripeMaker.intersections;
+      if (!I?.lineTargets || !sheet.intersections?.length) return [];
+      return I.lineTargets(sheet, solved ?? solve(sheet)).filter(t => t.on?.movement != null && !t.key.includes(":roundabout:"));
+    }
+    // Corner candidates where movement edges meet inside an intersection,
+    // computed once per set of edges (lineTargets keeps its target objects
+    // while nothing changes):
+    //  - crossings: two segments crossing at 2° or more, unless the edges run
+    //    together there;
+    //  - splits and joins: where two edges running together (within
+    //    SPLIT_FEET) separate, such as two movements leaving one lane at a
+    //    tight angle.
+    // Points within END_FEET of an edge's end (the mouths, where every edge
+    // starts together) aren't candidates. Editor snapping tolerances, not
+    // design values.
+    const SPLIT_FEET = 0.25, END_FEET = 3, MIN_CROSS_SIN = Math.sin(2 * Math.PI / 180);
+    let crossingCache = { edges: null, list: [] };
+    function movementCrossings(sheet) {
+      const edges = movementEdges(sheet);
+      if (crossingCache.edges?.length === edges.length && edges.every((e, i) => e === crossingCache.edges[i])) return crossingCache.list;
+      const ft = 12 / sheet.inchesPerPixel, eps = SPLIT_FEET * ft, endClear = END_FEET * ft;
+      const info = edges.map(edge => {
+        const pts = edge.points, along = [0];
+        for (let i = 1; i < pts.length; i++) along.push(along[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+        const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+        return { edge, pts, along, total: along.at(-1), box: { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) } };
+      });
+      const at = (e, s) => {
+        let i = 1;
+        while (i < e.pts.length - 1 && e.along[i] < s) i++;
+        const f = Math.max(0, Math.min(1, (s - e.along[i - 1]) / ((e.along[i] - e.along[i - 1]) || 1)));
+        return { x: e.pts[i - 1].x + (e.pts[i].x - e.pts[i - 1].x) * f, y: e.pts[i - 1].y + (e.pts[i].y - e.pts[i - 1].y) * f };
+      };
+      // Nearest point on e to p: distance and arc length.
+      const nearestOn = (e, p) => {
+        let best = { d: Infinity, s: 0 };
+        for (let i = 1; i < e.pts.length; i++) {
+          const a = e.pts[i - 1], b = e.pts[i], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy || 1;
+          const f = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2));
+          const d = Math.hypot(p.x - a.x - dx * f, p.y - a.y - dy * f);
+          if (d < best.d) best = { d, s: e.along[i - 1] + f * Math.sqrt(l2) };
+        }
+        return best;
+      };
+      const together = (e, s, o) => nearestOn(o, at(e, s)).d < eps;
+      const list = [];
+      const add = (p, A, sA, B, sB) => {
+        if (sA < endClear || sA > A.total - endClear || sB < endClear || sB > B.total - endClear) return;
+        const same = list.find(c => c.intersection === A.edge.on.intersection && Math.hypot(c.x - p.x, c.y - p.y) < eps / 2);
+        const edgesHere = [{ key: A.edge.key, s: sA }, { key: B.edge.key, s: sB }];
+        if (same) { for (const e of edgesHere) if (!same.edges.some(x => x.key === e.key)) same.edges.push(e); return; }
+        list.push({ x: p.x, y: p.y, intersection: A.edge.on.intersection, edges: edgesHere });
+      };
+      for (let m = 0; m < info.length; m++) for (let n = m + 1; n < info.length; n++) {
+        const A = info[m], B = info[n];
+        if (A.edge.on.intersection !== B.edge.on.intersection) continue;
+        if (A.box.x0 > B.box.x1 + eps || B.box.x0 > A.box.x1 + eps || A.box.y0 > B.box.y1 + eps || B.box.y0 > A.box.y1 + eps) continue;
+        // Crossings.
+        for (let i = 1; i < A.pts.length; i++) for (let j = 1; j < B.pts.length; j++) {
+          const p = A.pts[i - 1], q = A.pts[i], r = B.pts[j - 1], t = B.pts[j];
+          if (Math.max(p.x, q.x) < Math.min(r.x, t.x) || Math.max(r.x, t.x) < Math.min(p.x, q.x) ||
+              Math.max(p.y, q.y) < Math.min(r.y, t.y) || Math.max(r.y, t.y) < Math.min(p.y, q.y)) continue;
+          const u = { x: q.x - p.x, y: q.y - p.y }, v = { x: t.x - r.x, y: t.y - r.y }, d = u.x * v.y - u.y * v.x;
+          if (Math.abs(d) < MIN_CROSS_SIN * Math.hypot(u.x, u.y) * Math.hypot(v.x, v.y)) continue;
+          const x = r.x - p.x, y = r.y - p.y, k = (x * v.y - y * v.x) / d, f = (x * u.y - y * u.x) / d;
+          if (k < 0 || k > 1 || f < 0 || f > 1) continue;
+          const sA = A.along[i - 1] + k * (A.along[i] - A.along[i - 1]), sB = B.along[j - 1] + f * (B.along[j] - B.along[j - 1]);
+          // Running together here: that's a split or join, found below.
+          if (together(A, sA - ft, B) && together(A, sA + ft, B)) continue;
+          add({ x: p.x + k * u.x, y: p.y + k * u.y }, A, sA, B, sB);
+        }
+        // Splits and joins: where A stops (or starts) running along B.
+        const step = Math.min(ft, A.total / 8 || ft);
+        let prev = together(A, 0, B), sPrev = 0;
+        for (let sCur = step; sPrev < A.total; sCur = Math.min(A.total, sCur + step)) {
+          const cur = together(A, sCur, B);
+          if (cur !== prev) {
+            let lo = sPrev, hi = sCur;
+            for (let it = 0; it < 20; it++) { const mid = (lo + hi) / 2; if (together(A, mid, B) === prev) lo = mid; else hi = mid; }
+            const s0 = (lo + hi) / 2, p = at(A, s0), onB = nearestOn(B, p);
+            add(p, A, s0, B, onB.s);
+          }
+          prev = cur; sPrev = sCur;
+          if (sCur >= A.total) break;
+        }
+      }
+      crossingCache = { edges, list };
+      return list;
+    }
+    // The nearest movement-edge crossing, split or join within reach of `point`
+    // (these win), else the nearest point on a movement edge.
+    function movementCrossing(sheet, point, radius) {
+      let best = null;
+      for (const c of movementCrossings(sheet)) {
+        const distance = Math.hypot(c.x - point.x, c.y - point.y);
+        if (distance <= radius && (!best || distance < best.distance)) best = { ...c, distance };
+      }
+      if (best) return best;
+      // Otherwise a point along one edge (away from its ends), so sides between
+      // corners on that edge still follow it.
+      const endClear = END_FEET * 12 / sheet.inchesPerPixel;
+      for (const edge of movementEdges(sheet)) {
+        let walked = 0;
+        const total = edge.points.reduce((sum, p, i) => i ? sum + Math.hypot(p.x - edge.points[i - 1].x, p.y - edge.points[i - 1].y) : 0, 0);
+        for (let i = 1; i < edge.points.length; i++) {
+          const a = edge.points[i - 1], b = edge.points[i], dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1;
+          const f = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / (l * l)));
+          const at = { x: a.x + dx * f, y: a.y + dy * f }, distance = Math.hypot(at.x - point.x, at.y - point.y), s = walked + f * l;
+          walked += l;
+          if (distance > radius || s < endClear || s > total - endClear || (best && distance >= best.distance)) continue;
+          best = { ...at, distance, intersection: edge.on.intersection, edges: [{ key: edge.key, s }] };
+        }
+      }
+      return best;
+    }
+    // Between two corners on the same movement edge, the outline follows that
+    // edge: a cubic fitted to the stretch between them (Schneider's least
+    // squares with the stretch's end tangents), stored as Bézier handles in
+    // sheet pixels (`curve.out` on the first corner, `curve.in` on the next).
+    // A side gets extra smooth points only when one cubic can't stay within
+    // FOLLOW_FEET of the edge (split where it strays most, at most
+    // FOLLOW_SPLITS deep), so most sides keep just their two corners. Editor
+    // fitting tolerances, not design values.
+    const FOLLOW_FEET = 0.2, FOLLOW_SPLITS = 2;
+    function followMovementEdges(sheet, points) {
+      const edges = new Map(movementEdges(sheet).map(e => [e.key, e]));
+      const ft = 12 / sheet.inchesPerPixel, tol = FOLLOW_FEET * ft, out = [];
+      const corners = points.map(({ crossing, edges: on, ...p }) => ({ ...p }));
+      const setCurve = (p, key, v) => { p.curve = { ...(p.curve ?? {}), [key]: v }; };
+      points.forEach((p, i) => {
+        const corner = corners[i], next = corners[(i + 1) % points.length];
+        out.push(corner);
+        const leg = sharedLeg(p, points[(i + 1) % points.length]), edge = leg && edges.get(leg.key);
+        if (!edge) return;
+        // Resampled every half foot, so a coarsely sampled edge still has
+        // enough points to fit.
+        const stretch = densify(edgeStretch(edge.points, leg.s0, leg.s1), ft / 2);
+        if (stretch.length < 3) return;
+        // A corner merged from nearby meeting points (a tight split) can sit
+        // a few inches off this edge. Ease that offset out over the first and
+        // last stretch of the side instead of kinking the curve at the corner.
+        easeEnds(stretch, corner, next, Math.max(ft, Math.min(10 * ft, arcLength(stretch) / 3)));
+        const pieces = fitPieces(stretch, tol, 0, ft);
+        pieces.forEach((piece, k) => {
+          setCurve(k ? out.at(-1) : corner, "out", piece.out);
+          if (k < pieces.length - 1) out.push({ x: piece.end.x, y: piece.end.y, curve: { in: piece.in } });
+          else setCurve(next, "in", piece.in);
+        });
+      });
+      return out;
+    }
+    const arcLength = pts => pts.reduce((sum, p, i) => i ? sum + Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y) : sum, 0);
+    function easeEnds(pts, start, end, reach) {
+      const along = [0];
+      for (let i = 1; i < pts.length; i++) along.push(along[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+      const total = along.at(-1), d0 = { x: start.x - pts[0].x, y: start.y - pts[0].y }, d1 = { x: end.x - pts.at(-1).x, y: end.y - pts.at(-1).y };
+      pts.forEach((p, i) => {
+        const w0 = Math.max(0, 1 - along[i] / reach), w1 = Math.max(0, 1 - (total - along[i]) / reach);
+        pts[i] = { x: p.x + d0.x * w0 + d1.x * w1, y: p.y + d0.y * w0 + d1.y * w1 };
+      });
+    }
+    function densify(pts, step) {
+      const out = [pts[0]];
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i], n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / step));
+        for (let k = 1; k <= n; k++) out.push({ x: a.x + (b.x - a.x) * k / n, y: a.y + (b.y - a.y) * k / n });
+      }
+      return out;
+    }
+    const bezierAt = (c, t) => { const m = 1 - t;
+      return { x: m * m * m * c[0].x + 3 * m * m * t * c[1].x + 3 * m * t * t * c[2].x + t * t * t * c[3].x,
+        y: m * m * m * c[0].y + 3 * m * m * t * c[1].y + 3 * m * t * t * c[2].y + t * t * t * c[3].y }; };
+    function fitPieces(pts, tol, depth, ft) {
+      const fit = fitCubic(pts, ft);
+      if (!fit) return [];
+      if (fit.error <= tol || depth >= FOLLOW_SPLITS || pts.length < 9) return [fit];
+      const at = Math.max(4, Math.min(pts.length - 5, fit.worst));
+      return [...fitPieces(pts.slice(0, at + 1), tol, depth + 1, ft), ...fitPieces(pts.slice(at), tol, depth + 1, ft)];
+    }
+    // The movement edge two corners share (the shortest stretch when they share
+    // several), with each corner's arc length along it.
+    function sharedLeg(p, q) {
+      let best = null;
+      for (const a of p.edges ?? []) for (const b of q.edges ?? []) {
+        if (a.key !== b.key || (best && Math.abs(b.s - a.s) >= Math.abs(best.s1 - best.s0))) continue;
+        best = { key: a.key, s0: a.s, s1: b.s };
+      }
+      return best;
+    }
+    // The polyline from arc length a to b (reversed when b < a).
+    function edgeStretch(line, a, b) {
+      const lo = Math.min(a, b), hi = Math.max(a, b), along = [0];
+      for (let i = 1; i < line.length; i++) along.push(along[i - 1] + Math.hypot(line[i].x - line[i - 1].x, line[i].y - line[i - 1].y));
+      const at = s => { let i = 1; while (i < line.length - 1 && along[i] < s) i++;
+        const f = (s - along[i - 1]) / ((along[i] - along[i - 1]) || 1);
+        return { x: line[i - 1].x + (line[i].x - line[i - 1].x) * f, y: line[i - 1].y + (line[i].y - line[i - 1].y) * f }; };
+      const pts = [at(lo), ...line.filter((_, i) => along[i] > lo && along[i] < hi), at(hi)];
+      return b < a ? pts.reverse() : pts;
+    }
+    // Schneider's method: end tangents from the stretch (taken a couple of feet
+    // in, so a slightly eased end doesn't swing them), least-squares handle
+    // lengths, then a few Newton reparameterizations. Returns the handles,
+    // the largest distance from the stretch and where it is.
+    function fitCubic(pts, ft) {
+      const p0 = pts[0], p3 = pts.at(-1), n = pts.length;
+      const total = arcLength(pts);
+      if (!(total > 0)) return null;
+      const dir = (a, b) => { const l = Math.hypot(b.x - a.x, b.y - a.y) || 1; return { x: (b.x - a.x) / l, y: (b.y - a.y) / l }; };
+      const ahead = Math.min(n - 1, Math.max(1, Math.round(Math.min(2 * ft, total / 4) / (total / (n - 1)))));
+      const t1 = dir(p0, pts[ahead]), t2 = dir(p3, pts[n - 1 - ahead]);
+      let u = [0];
+      for (let i = 1; i < n; i++) u.push(u[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) / total);
+      const chord = Math.hypot(p3.x - p0.x, p3.y - p0.y);
+      let best = null;
+      for (let pass = 0; pass < 5; pass++) {
+        let c00 = 0, c01 = 0, c11 = 0, x0 = 0, x1 = 0;
+        for (let i = 0; i < n; i++) {
+          const t = u[i], m = 1 - t, b0 = m * m * m, b1 = 3 * t * m * m, b2 = 3 * t * t * m, b3 = t * t * t;
+          const A1 = { x: t1.x * b1, y: t1.y * b1 }, A2 = { x: t2.x * b2, y: t2.y * b2 };
+          const r = { x: pts[i].x - (p0.x * (b0 + b1) + p3.x * (b2 + b3)), y: pts[i].y - (p0.y * (b0 + b1) + p3.y * (b2 + b3)) };
+          c00 += A1.x * A1.x + A1.y * A1.y; c01 += A1.x * A2.x + A1.y * A2.y; c11 += A2.x * A2.x + A2.y * A2.y;
+          x0 += A1.x * r.x + A1.y * r.y; x1 += A2.x * r.x + A2.y * r.y;
+        }
+        const det = c00 * c11 - c01 * c01;
+        let a1 = det ? (x0 * c11 - x1 * c01) / det : 0, a2 = det ? (c00 * x1 - c01 * x0) / det : 0;
+        if (!(a1 > chord * 1e-3) || !(a2 > chord * 1e-3)) a1 = a2 = chord / 3;
+        const c = [p0, { x: p0.x + t1.x * a1, y: p0.y + t1.y * a1 }, { x: p3.x + t2.x * a2, y: p3.y + t2.y * a2 }, p3];
+        let error = 0, worst = 0;
+        u = u.map((t, i) => {
+          // Newton step toward the nearest curve point.
+          const m = 1 - t, q = bezierAt(c, t);
+          const d1 = { x: 3 * (m * m * (c[1].x - c[0].x) + 2 * m * t * (c[2].x - c[1].x) + t * t * (c[3].x - c[2].x)),
+            y: 3 * (m * m * (c[1].y - c[0].y) + 2 * m * t * (c[2].y - c[1].y) + t * t * (c[3].y - c[2].y)) };
+          const d2 = { x: 6 * (m * (c[2].x - 2 * c[1].x + c[0].x) + t * (c[3].x - 2 * c[2].x + c[1].x)),
+            y: 6 * (m * (c[2].y - 2 * c[1].y + c[0].y) + t * (c[3].y - 2 * c[2].y + c[1].y)) };
+          const e = { x: q.x - pts[i].x, y: q.y - pts[i].y }, dist = Math.hypot(e.x, e.y);
+          if (dist > error) { error = dist; worst = i; }
+          const den = d1.x * d1.x + d1.y * d1.y + e.x * d2.x + e.y * d2.y;
+          return i === 0 || i === n - 1 || !den ? t : Math.max(0, Math.min(1, t - (e.x * d1.x + e.y * d1.y) / den));
+        });
+        if (!best || error < best.error) best = { out: { x: c[1].x - p0.x, y: c[1].y - p0.y }, in: { x: c[2].x - p3.x, y: c[2].y - p3.y }, end: p3, error, worst };
+      }
+      return best;
+    }
+    // A drawn median with a corner on a movement crossing, lying inside that
+    // intersection, becomes the intersection's own median.
+    function placeIntersectionMedian(sheet, points) {
+      const id = points.find(p => p.crossing != null)?.crossing;
+      if (id == null || defaults.medianType === "pavement") return false;
+      const props = { type: defaults.medianType, color: defaults.medianColor, lean: defaults.medianLean, spacing: defaults.medianSpacing,
+        ...(defaults.medianWhitePattern === 'diagonal' ? { whitePattern: 'diagonal' } : {}),
+        ...(defaults.medianType !== "painted" && defaults.medianPadding > 0 ? { padding: defaults.medianPadding, ...(defaults.medianPaddingPaint ? { paddingPaint: true } : {}) } : {}) };
+      const median = window.StripeMaker.intersections?.addMedian?.(sheet, id, followMovementEdges(sheet, points), props);
+      if (!median) return false;
+      changed();
+      return true;
+    }
     // The median's own points count too, so clicking the first one closes it.
     function medianDrawPoint(sheet, clientX, clientY) {
       const point = sheets.toImage(clientX, clientY);
+      const crossing = movementCrossing(sheet, point, SNAP_PIXELS / sheet.view.scale);
+      const first = medianDraw.points[0];
+      // Clicking the first point again still closes the outline.
+      if (crossing && !(first && Math.hypot(first.x - point.x, first.y - point.y) < Math.hypot(crossing.x - point.x, crossing.y - point.y))) {
+        snapTarget = { x: crossing.x, y: crossing.y };
+        return { x: crossing.x, y: crossing.y, crossing: crossing.intersection, edges: crossing.edges };
+      }
       snapTarget = snapMedian(sheet, point, new Set(), medianDraw.points);
       return snapTarget ? { x: snapTarget.x, y: snapTarget.y, ...(snapTarget.on && { on: { ...snapTarget.on } }) } : point;
     }
@@ -3741,7 +4774,17 @@
       const sheet = sheets.selected;
       const ready = Boolean(sheet?.inchesPerPixel);
       addButton.disabled = !ready;
-      addButton.setAttribute("aria-pressed", String(Boolean(drawing && !drawing.bike)));
+      addButton.setAttribute("aria-pressed", String(Boolean(drawing && !drawing.bike && !drawing.sidewalk)));
+      addSidewalkButton.disabled = !ready;
+      addSidewalkButton.setAttribute("aria-pressed", String(Boolean(drawing?.sidewalk)));
+      const walk = isSidewalk(selectedRoad) || (Boolean(drawing?.sidewalk) && !selectedRoad);
+      editor.classList.toggle("sidewalkMode", walk);
+      document.getElementById("sidewalkFields").hidden = !walk;
+      if (walk) {
+        const type = isSidewalk(selectedRoad) ? selectedRoad.sidewalk : defaults.sidewalkType;
+        if (document.activeElement !== sidewalkTypeInput) sidewalkTypeInput.value = type;
+        if (document.activeElement !== sidewalkWidthInput) sidewalkWidthInput.value = isSidewalk(selectedRoad) ? selectedRoad.laneWidth : defaults.sidewalkWidths[type];
+      }
       addStandaloneBikeButton.disabled = !ready;
       addStandaloneBikeButton.setAttribute("aria-pressed", String(Boolean(drawing?.bike)));
       const standaloneSelected=selectedRoad?.lanes===1&&independentBikeRoad(selectedRoad);
@@ -3749,7 +4792,9 @@
       standaloneBikeTypeInput.value=standaloneSelected?(bikeType(selectedRoad,0)==='twoWayBike'?'twoWayBike':'bike'):standaloneBikeType;
       document.getElementById('standaloneBikeTypeRow').hidden=!standaloneSelected;
       addMedianButton.disabled = !ready;
-      addMedianButton.setAttribute("aria-pressed", String(Boolean(medianDraw)));
+      addMedianButton.setAttribute("aria-pressed", String(Boolean(medianDraw && !medianDraw.pavement)));
+      addPavementButton.disabled = !ready;
+      addPavementButton.setAttribute("aria-pressed", String(Boolean(medianDraw?.pavement)));
       const median = medianOf(sheet, selectedMedian);
       deleteButton.disabled = !selectedRoad && !median && !sheet?.gores?.some(gore => gore.key === selectedGore);
       updateBikeSetup(sheet,solved);
@@ -3792,6 +4837,7 @@
       const partner = sheet && pairOf(sheet, selectedRoad);
       if (document.activeElement !== lanesInput) lanesInput.value = values.lanes;
       if (document.activeElement !== widthInput) widthInput.value = drawing?.bike ? BIKE_LANE[standaloneBikeType].width : values.laneWidth;
+      updateShoulderFields(sheet, partner);
       if (document.activeElement !== oppositeInput) oppositeInput.value = selectedRoad ? partner?.lanes ?? 0 : values.opposite;
       medianRow.hidden = selectedRoad ? !partner : !values.opposite;
       if (document.activeElement !== medianInput) {
@@ -3846,19 +4892,30 @@
         const maximum=candidate.along.at(-1)/feetToPixels(sheet,1);
         if (document.activeElement !== goreLength) goreLength.value = Math.round(Math.min(gore?.length??0,maximum));
         goreLength.max = Math.floor(maximum);
+        const goreWhite=document.getElementById('goreWhitePatternRow');goreWhite.hidden=!candidate.same;
+        for(const [id,value] of [['goreWhitePattern',gore?.whitePattern??'chevron'],['goreLean',gore?.lean??'right']]){const input=document.getElementById(id);input.disabled=!gore;if(document.activeElement!==input)input.value=value;}
+        document.getElementById('goreLean').closest('.fieldRow').hidden=(gore?.whitePattern??'chevron')!=='diagonal';
       }
       medianFields.hidden = !median && !medianDraw;
       if (!medianFields.hidden) {
-        const values = median ?? { type: defaults.medianType, spacing: defaults.medianSpacing, color: defaults.medianColor, lean: defaults.medianLean };
-        medianTitle.textContent = median ? `${MEDIAN_TYPES[values.type]} Median` : "New Median";
-        if (document.activeElement !== medianType) medianType.value = values.type;
-        paintedFields.hidden = values.type !== "painted";
+        const pavement = median ? isPavement(median) : defaults.medianType === "pavement";
+        const values = median ?? { type: defaults.medianType, spacing: defaults.medianSpacing, color: pavement ? "none" : defaults.medianColor, lean: defaults.medianLean };
+        medianTitle.textContent = pavement ? (median ? "External/Extra Pavement" : "New External/Extra Pavement") : median ? `${MEDIAN_TYPES[values.type]} Median` : "New Median";
+        if (document.activeElement !== medianType) medianType.value = pavement ? "pavement" : values.type;
+        paintedFields.hidden = values.type !== "painted" && !pavement;
+        medianColor.closest('.fieldRow').hidden = pavement;
         if (document.activeElement !== medianColor) medianColor.value = values.color ?? "yellow";
         medianLean.closest('.fieldRow').hidden=values.color==='none';
         medianSpacing.closest('.fieldRow').hidden=values.color==='none';
         document.getElementById('medianHideEdgesRow').hidden=values.color!=='none';
+        // Chevrons or one-direction diagonals wherever this median paints white:
+        // a white painted median, or a grass/concrete one's padding or noses.
+        const whiteHere=values.type==='painted'?values.color==='white'&&!pavement:true;
+        document.getElementById('medianWhitePatternRow').hidden=!whiteHere;
+        const whitePattern=document.getElementById('medianWhitePattern');
+        if(document.activeElement!==whitePattern)whitePattern.value=(median?median.whitePattern:defaults.medianWhitePattern)??'chevron';
         document.getElementById('medianHideEdges').checked=Boolean(median?median.hideEdgeLines:defaults.medianHideEdgeLines);
-        const chevrons=values.color==='white';
+        const chevrons=values.color==='white'&&((median?median.whitePattern:defaults.medianWhitePattern)??'chevron')!=='diagonal';
         document.querySelector('label[for="medianLean"]').textContent=chevrons?'Chevron direction':'Stripe direction';
         for(const option of medianLean.options) {
           const label=chevrons?(option.value==='right'?'Point right':'Point left'):(option.value==='right'?'╱ Lean right':'╲ Lean left');
@@ -3868,18 +4925,37 @@
         for (const input of [medianSpacing, medianSpacingValue]) {
           if (document.activeElement !== input) input.value = values.spacing ?? MEDIAN_SPACING_FEET;
         }
-        medianState.textContent = "Choose a surface, then drag the median's points to reshape it.";
+        document.getElementById("medianPaddingFields").hidden = values.type === "painted";
+        const paddingInput = document.getElementById("medianPadding"), paddingPaint = document.getElementById("medianPaddingPaint");
+        if (document.activeElement !== paddingInput) paddingInput.value = (median ? median.padding : defaults.medianPadding) ?? 0;
+        paddingPaint.checked = Boolean(median ? median.paddingPaint : defaults.medianPaddingPaint);
+        paddingPaint.closest(".fieldRow").hidden = !(Number(paddingInput.value) > 0);
+        renderMedianNoses(median);
+        medianState.textContent = values.type === "painted" ? "Choose a surface, then drag the median's points to reshape it."
+          : "Choose a surface, then drag the median's points to reshape it. Drag the round handle at a sharp corner back to round the nose; the gore ahead of it is painted. Padding sets the surface back from the edges with pavement.";
       }
       workspace.classList.toggle("drawing", Boolean(drawing || medianDraw));
       workspace.classList.toggle("elementsActive", active());
       if (!sheet) hint.textContent = "Upload a sheet first.";
       else if (!ready) hint.textContent = "Set this sheet's scale first (Sheets › Set Scale) so lanes draw true size.";
-      else if (medianDraw) hint.textContent = medianDraw.points.length < 3
-        ? "Click the median's corners. Points snap to the outer edges and corners of the pavement, and to other medians' points."
+      else if (medianDraw && fillOffer()) hint.textContent = "Click to fill this area closed in by pavement with a median. Its outline follows the pavement edges. Move away from it to click corners instead.";
+      else if (medianDraw?.pavement) hint.textContent = !medianDraw.points.length
+        ? "Point inside an area closed in by pavement to fill it in one click, or click the extra pavement's corners. Points snap to pavement edges and corners. Intersection turns may use this pavement."
+        : medianDraw.points.length < 3
+        ? "Click the extra pavement's corners. Double-click a point later to curve it."
+        : "Keep clicking corners. Click the first point, double-click, or press Esc to close the extra pavement."
+      else if (medianDraw) hint.textContent = !medianDraw.points.length
+        ? "Point inside an area closed in by pavement to fill it in one click, or click the median's corners. Points snap to the outer edges and corners of the pavement, to other medians' points, and to crossings of the dashed movement edges inside intersections (making an intersection median)."
+        : medianDraw.points.length < 3
+        ? "Click the median's corners. Points snap to the outer edges and corners of the pavement, to other medians' points, and to crossings of the dashed movement edges inside intersections."
         : "Keep clicking corners. Click the first point, double-click, or press Esc to close the median."
       else if(drawing&&snapTarget?.edge)hint.textContent=snapTarget.direct
         ? "Direct lane connection. Click to join the edge lane; release Shift to add beside it."
         : "Click to add beside this road. Hold Shift to connect directly to its edge lane.";
+      else if (drawing?.sidewalk) hint.textContent = drawing.start || drawing.end
+        ? "Click the next node, another sidewalk's node to join it, or a crosswalk end to carry on from it. Keep clicking to continue; double-click or press Esc to finish."
+        : "Click where the sidewalk starts, another sidewalk's node to continue from it, or a crosswalk end to start in line with it.";
+      else if (isSidewalk(selectedRoad) && !drawing) hint.textContent = `${selectedRoad.sidewalk === "path" ? "Shared use path" : "Sidewalk"} selected. Drag a node to move its end, onto another sidewalk's node to join them, or onto a crosswalk end to line it up with the crosswalk. Right-click a node for more.`;
       else if (drawing?.bike) hint.textContent = drawing.start || drawing.end
         ? "Click the next bike lane node. Keep clicking to continue; double-click or press Esc to finish."
         : "Click the standalone bike lane's start point, then its next node.";
@@ -3930,11 +5006,12 @@
     // in left-hand mode. Keep that distinction at input, so saved lane links
     // and the rest of the road model stay canonical.
     const drawingAlongTraffic = () => Boolean(window.StripeMaker.traffic.reversed ? drawing?.end : drawing?.start);
-    const drawingDefaults = () => drawing?.bike ? { ...defaults, lanes: 1, opposite: 0,
+    const drawingDefaults = () => drawing?.sidewalk ? { ...defaults, lanes: 1, opposite: 0, median: 0, perLaneWidths: false,
+      sidewalk: defaults.sidewalkType, laneWidth: defaults.sidewalkWidths[defaults.sidewalkType] } : drawing?.bike ? { ...defaults, lanes: 1, opposite: 0,
       perLaneWidths: false, laneTypes: { 0: { type: standaloneBikeType, width: BIKE_LANE[standaloneBikeType].width } } } : defaults;
-    function startDrawing({ start = null, end = null, bike = false } = {}) {
+    function startDrawing({ start = null, end = null, bike = false, sidewalk = false } = {}) {
       drawingPointer=null;
-      drawing = { start, end, cursor: null, bike };
+      drawing = { start, end, cursor: null, bike, sidewalk };
       medianDraw = null;
       selectedMedian = null;
       selectedRoad = null;
@@ -3954,21 +5031,28 @@
     function snapLane(sheet, solved, point, e, road = null, movingLane = 0) {
       let best = null;
       let bestDistance = SNAP_PIXELS / sheet.view.scale;
+      // Sidewalks join only sidewalks, either end to either end: a same-kind
+      // end is joined by flipping the other sidewalk's group (joinRoads).
+      const walking = road ? isSidewalk(road) : Boolean(drawing?.sidewalk);
+      const chain = walking && (road ?? roadOf(sheet, drawing?.last));
       for (const other of sheet.roads) {
-        if (other === road) continue;
-        const f = 1 - e;
+        if (other === road || isSidewalk(other) !== walking) continue;
+        for (const f of walking ? [1 - e, e] : [1 - e]) {
         if (road && road.ends.some(end => end.joint === other.ends[f].joint)) continue;
+        if (f === e && chain && sidewalkGroup(sheet, other).has(chain)) continue;
         for (let lane = 0; lane < other.lanes; lane++) {
           // Either the lane's true end or its drawn node counts.
           const at = lanePoint(sheet, other, f, lane, solved);
           const shown = nodePoint(sheet, other, f, lane, solved);
           const distance = Math.min(Math.hypot(at.x - point.x, at.y - point.y), Math.hypot(shown.x - point.x, shown.y - point.y));
           if (distance <= bestDistance) {
-            best = { road: other, e: f, lane, x: at.x, y: at.y };
+            best = { road: other, e: f, lane, x: at.x, y: at.y, ...(f === e ? { flip: true } : {}) };
             bestDistance = distance;
           }
         }
+        }
       }
+      if (walking) return best;
       // A visible start node may already continue an incoming lane. Dropping
       // another start on it means branch from that incoming lane, not a
       // start-to-start lane link (which has no direction of travel).
@@ -4014,8 +5098,8 @@
     // pavement edges, point for point, for drawing and picking bridges.
     const crossSectionOf = (sheet, solved) => road => {
       const shape = shapeOf(sheet, road, solved);
-      const margin = inchesToPixels(sheet, PAVEMENT_MARGIN_INCHES);
-      return { line: shape.line, left: boundary(shape, 0, -margin), right: boundary(shape, road.lanes, margin) };
+      // Pavement edges include shoulders, so bridge decks span them.
+      return { line: shape.line, left: boundary(shape, 0, -outerMargin(sheet, road, "L")), right: boundary(shape, road.lanes, outerMargin(sheet, road, "R")) };
     };
     // The road on top at a point: on the highest level shown there, then the
     // one drawn last. Roads on hidden levels (Settings › Hide levels above)
@@ -4029,7 +5113,7 @@
         const shape = shapeOf(sheet, road, solved);
         if (!insidePolygon(point, [...boundary(shape, 0, -slop), ...boundary(shape, road.lanes, slop).reverse()])) continue;
         if (levels && !levels.shownAt(sheet, point, road.id)) continue;
-        const level = levels?.levelAt(sheet, point, road.id) ?? 1;
+        const level = (levels?.levelAt(sheet, point, road.id) ?? 1) - (isSidewalk(road) ? 0.5 : 0);
         if (!best || level > best.level) best = { road, level };
       }
       return best?.road ?? null;
@@ -4100,15 +5184,90 @@
       curveLinks.unlink(sheet,road.ends[e].curveLink);
       curveLinks.unlink(sheet,target.road.ends[target.e].curveLink);
       const solved = solve(sheet);
-      const pair = dot(travelAt(road, e, solved), travelAt(target.road, target.e, solved)) < 0;
+      // Sidewalks have no opposite side: a sharp corner is still a continuation.
+      const walking = isSidewalk(road);
+      const pair = !walking && dot(travelAt(road, e, solved), travelAt(target.road, target.e, solved)) < 0;
       host.dir ??= travelAt(target.road, target.e, solved);
       for (const item of attachments(sheet, moving)) {
-        item.end.sign = dot(travelAt(item.road, item.e, solved), host.dir) < 0 ? -1 : 1;
+        item.end.sign = walking ? 1 : dot(travelAt(item.road, item.e, solved), host.dir) < 0 ? -1 : 1;
         item.end.joint = host.id;
       }
       host.links.push(...moving.links, { a: target.road.id, ai: target.lane, b: road.id, bi: lane, pair, feed: !pair });
       sheet.joints.splice(sheet.joints.indexOf(moving), 1);
       reanchor(sheet, solved, [host]);
+    }
+    // A sidewalk and every sidewalk joined to it, directly or through others.
+    function sidewalkGroup(sheet, road) {
+      const group = new Set([road]), queue = [road];
+      while (queue.length) {
+        const current = queue.pop();
+        for (const end of current.ends) for (const other of sheet.roads)
+          if (isSidewalk(other) && !group.has(other) && other.ends.some(x => x.joint === end.joint)) { group.add(other); queue.push(other); }
+      }
+      return group;
+    }
+    // Sidewalks have no direction of travel, but road records do (lane links
+    // join ends to starts). Reversing a whole joined group of sidewalks keeps
+    // every link valid: each joint's direction turns round with its roads.
+    function flipSidewalks(sheet, group) {
+      const joints = new Set();
+      for (const road of group) {
+        for (const end of road.ends) { joints.add(end.joint); curveLinks.unlink(sheet, end.curveLink); if (end.dir) end.dir = { x: -end.dir.x, y: -end.dir.y }; }
+        road.ends.reverse();
+        if (road.arcAngle != null) road.arcAngle = -road.arcAngle;
+        if (road.clothoid) road.clothoid = { start: -road.clothoid.end, end: -road.clothoid.start };
+        if (road.arcLoop) road.arcLoop.heading = { x: -road.arcLoop.heading.x, y: -road.arcLoop.heading.y };
+        delete road.laneEndWidths; delete road.widthProfiles;
+        for (const median of sheet.medians ?? []) for (const p of median.points) for (const on of [p.on, p.on?.crossing]) {
+          if (on?.road !== road.id) continue;
+          on.side = { L: "R", R: "L", S: "E", E: "S" }[on.side];
+          on.f = 1 - on.f;
+        }
+        for (const bridge of sheet.bridges ?? []) if (bridge.road === road.id) [bridge.from, bridge.to] = [1 - bridge.to, 1 - bridge.from];
+        openCurves.delete(`${road.id}:0`);
+        openCurves.delete(`${road.id}:1`);
+      }
+      for (const id of joints) { const joint = jointOf(sheet, id); if (joint?.dir) joint.dir = { x: -joint.dir.x, y: -joint.dir.y }; }
+    }
+    // Joins a road end to a snapped lane node, flipping the target's sidewalk
+    // group first when two sidewalk ends of the same kind meet.
+    function joinRoads(sheet, road, e, lane, target) {
+      if (target.flip) {
+        const group = sidewalkGroup(sheet, target.road);
+        if (group.has(road)) return;
+        flipSidewalks(sheet, group);
+        target = { ...target, e: 1 - target.e, flip: false };
+      }
+      connect(sheet, road, e, lane, target);
+    }
+    // Crosswalk ends a sidewalk end can snap to: the sidewalk end sits on the
+    // crosswalk end (at the curb) and lines up with the crosswalk (0°), so the
+    // walk carries straight on from the crossing, away from the road.
+    function crosswalkSnap(sheet, solved, point, widthFeet) {
+      const ends = window.StripeMaker.markings?.crosswalkEnds?.(sheet, solved) ?? [];
+      const reach = SNAP_PIXELS / sheet.view.scale;
+      let best = null;
+      for (const end of ends) {
+        const out = unit({ x: end.x - end.other.x, y: end.y - end.other.y });
+        if (!Number.isFinite(out.x)) continue;
+        const d = Math.hypot(point.x - end.x, point.y - end.y);
+        if (d > reach || (best && d >= best.d)) continue;
+        best = { d, x: end.x, y: end.y, crosswalk: { id: end.id, end: end.end, dir: out } };
+      }
+      return best && { x: best.x, y: best.y, crosswalk: best.crosswalk };
+    }
+    // Lines a sidewalk end up with a crosswalk (pointing whichever way the
+    // sidewalk runs, normally away from the road) and moves it onto the end.
+    function alignToCrosswalk(sheet, road, e, target) {
+      const joint = jointOf(sheet, road.ends[e].joint);
+      delete road.ends[e].dir;
+      const far = lanePoint(sheet, road, 1 - e, 0, solve(sheet));
+      const along = e ? { x: target.x - far.x, y: target.y - far.y } : { x: far.x - target.x, y: far.y - target.y };
+      const u = target.crosswalk.dir, s = (dot(u, along) < 0 ? -1 : 1) * road.ends[e].sign;
+      joint.dir = { x: u.x * s, y: u.y * s };
+      const now = lanePoint(sheet, road, e, 0, solve(sheet));
+      joint.x += target.x - now.x;
+      joint.y += target.y - now.y;
     }
     // Moves each joint so its root road ends up where it was before a change.
     function reanchor(sheet, before, joints) {
@@ -4401,7 +5560,32 @@
       return { from, at: { x: from.x + travel.x * length * away, y: from.y + travel.y * length * away } };
     }
 
-    addButton.addEventListener("click", () => (drawing && !drawing.bike ? stopDrawing() : startDrawing()));
+    addButton.addEventListener("click", () => (drawing && !drawing.bike && !drawing.sidewalk ? stopDrawing() : startDrawing()));
+    addSidewalkButton.addEventListener("click", () => (drawing?.sidewalk ? stopDrawing() : startDrawing({ sidewalk: true })));
+    sidewalkTypeInput.addEventListener("change", () => {
+      const type = sidewalkTypeInput.value === "path" ? "path" : "sidewalk";
+      defaults.sidewalkType = type;
+      if (isSidewalk(selectedRoad)) {
+        // Switching type takes the new type's default width.
+        selectedRoad.sidewalk = type;
+        selectedRoad.laneWidth = defaults.sidewalkWidths[type];
+        changed();
+      } else render();
+    });
+    sidewalkWidthInput.addEventListener("input", () => {
+      const value = Math.round(Number(sidewalkWidthInput.value) * 2) / 2;
+      if (!(value >= SIDEWALK_MIN_FEET && value <= SIDEWALK_MAX_FEET)) return;
+      const road = isSidewalk(selectedRoad) ? selectedRoad : null;
+      defaults.sidewalkWidths[road?.sidewalk ?? defaults.sidewalkType] = value;
+      if (road) {
+        road.laneWidth = value;
+        delete road.laneWidths; delete road.laneEndWidths; delete road.widthProfiles;
+        changed();
+      } else render();
+    });
+    sidewalkWidthInput.addEventListener("change", () => {
+      sidewalkWidthInput.value = isSidewalk(selectedRoad) ? selectedRoad.laneWidth : defaults.sidewalkWidths[defaults.sidewalkType];
+    });
     addStandaloneBikeButton.addEventListener("click", () => (drawing?.bike ? stopDrawing() : startDrawing({ bike: true })));
     elementToAdd.addEventListener('change',updateAddElement);
     addElement.addEventListener('click',()=>{
@@ -4420,7 +5604,18 @@
         changed();
       }else render();
     });
-    addMedianButton.addEventListener("click", () => (medianDraw ? finishMedian() : startMedian()));
+    let lastMedianType = defaults.medianType;
+    addMedianButton.addEventListener("click", () => {
+      if (medianDraw) return finishMedian();
+      if (defaults.medianType === "pavement") defaults.medianType = lastMedianType;
+      startMedian();
+    });
+    addPavementButton.addEventListener("click", () => {
+      if (medianDraw) return finishMedian();
+      if (defaults.medianType !== "pavement") lastMedianType = defaults.medianType;
+      defaults.medianType = "pavement";
+      startMedian();
+    });
     for (const [input, key, field] of [[medianColor, "medianColor", "color"], [medianLean, "medianLean", "lean"]]) {
       input.addEventListener("change", () => {
         const median = medianOf(sheets.selected, selectedMedian);
@@ -4430,6 +5625,37 @@
         changed();
       });
     }
+    // Padding: typed feet apply when the field is left (one undo step).
+    document.getElementById("medianPadding").addEventListener("change", event => {
+      const input = event.target, feet = Math.round(Number(input.value) * 10) / 10;
+      if (!input.checkValidity() || !(feet >= 0)) return input.reportValidity();
+      defaults.medianPadding = feet;
+      const median = medianOf(sheets.selected, selectedMedian);
+      if (!median) return render();
+      if (feet > 0) median.padding = feet; else delete median.padding;
+      changed();
+    });
+    document.getElementById("medianPaddingPaint").addEventListener("change", event => {
+      defaults.medianPaddingPaint = event.target.checked;
+      const median = medianOf(sheets.selected, selectedMedian);
+      if (!median) return render();
+      if (event.target.checked) median.paddingPaint = true; else delete median.paddingPaint;
+      changed();
+    });
+    document.getElementById('medianWhitePattern').addEventListener('change',event=>{
+      const value=event.target.value==='diagonal'?'diagonal':undefined;
+      defaults.medianWhitePattern=value;
+      const median=medianOf(sheets.selected,selectedMedian);
+      if(!median)return render();
+      if(value)median.whitePattern=value;else delete median.whitePattern;
+      changed();
+    });
+    for(const [id,key,off] of [['goreWhitePattern','whitePattern','chevron'],['goreLean','lean','right']])document.getElementById(id).addEventListener('change',event=>{
+      const gore=sheets.selected?.gores.find(item=>item.key===selectedGore);
+      if(!gore)return;
+      if(event.target.value===off)delete gore[key];else gore[key]=event.target.value;
+      changed();
+    });
     document.getElementById('medianHideEdges').addEventListener('change',event=>{
       defaults.medianHideEdgeLines=event.target.checked;
       const median=medianOf(sheets.selected,selectedMedian);
@@ -4439,8 +5665,17 @@
     medianType.addEventListener("change", () => {
       const median = medianOf(sheets.selected, selectedMedian);
       defaults.medianType = medianType.value;
+      if (medianDraw) medianDraw.pavement = medianType.value === "pavement";
       if (!median) return render();
-      median.type = medianType.value;
+      if (medianType.value === "pavement") {
+        Object.assign(median, { type: "painted", color: "none", drivable: true });
+        delete median.padding; delete median.paddingPaint;
+        for (const point of median.points) delete point.nose;
+      } else {
+        if (median.drivable && medianType.value === "painted") median.color = defaults.medianColor === "none" ? "yellow" : defaults.medianColor;
+        delete median.drivable;
+        median.type = medianType.value;
+      }
       changed();
     });
     for (const input of [medianSpacing, medianSpacingValue]) {
@@ -4518,11 +5753,15 @@
       const shared = joints.filter(joint => attachments(sheet, joint).length > 1);
       const opposite = {
         id: nextId(sheet.roads), lanes, laneWidth: road.laneWidth,
+        // The left edge becomes the centerline: its shoulder moves to the
+        // opposite side's right (outer) edge.
+        ...(shoulderFeet(road,"L")?{shoulders:{right:shoulderFeet(road,"L"),...(road.shoulders.surface?{surface:road.shoulders.surface}:{})}}:{}),
         ...(road.arcAngle!=null?{arcAngle:-road.arcAngle}:{}),
         ...(road.clothoid?{clothoid:{start:-road.clothoid.end,end:-road.clothoid.start}}:{}),
         ...(road.arcLoop?{arcLoop:{radius:road.arcLoop.radius,heading:{x:-road.arcLoop.heading.x,y:-road.arcLoop.heading.y}}}:{}),
         ends: [1, 0].map(e => ({ joint: road.ends[e].joint, sign: -road.ends[e].sign, length: road.ends[e].length })),
       };
+      if (road.shoulders) setShoulder(road, "L", 0);
       joints.forEach((joint, e) => {
         if (!joint.dir) {
           const travel = travelAt(road, e, before);
@@ -4825,6 +6064,55 @@
         input.value = (selectedRoad ?? defaults)[key];
       });
     }
+    // Shoulders, per side of the roadway. On a two-way road the two sides
+    // are its outer edges: each direction's right edge (the clicked side's
+    // left shoulder is the opposite road's right shoulder).
+    const shoulderInputs = { L: document.getElementById("roadShoulderLeft"), R: document.getElementById("roadShoulderRight") };
+    const shoulderSurface = document.getElementById("roadShoulderSurface");
+    function shoulderTargets(sheet) {
+      if (!selectedRoad) return null;
+      const partner = pairOf(sheet, selectedRoad);
+      return partner ? { L: [partner, "R"], R: [selectedRoad, "R"] } : { L: [selectedRoad, "L"], R: [selectedRoad, "R"] };
+    }
+    function updateShoulderFields(sheet) {
+      const targets = sheet && shoulderTargets(sheet);
+      let any = false;
+      for (const side of ["L", "R"]) {
+        const value = targets ? shoulderFeet(...targets[side]) : (side === "L" ? defaults.shoulderLeft : defaults.shoulderRight) || 0;
+        any ||= value > 0;
+        shoulderInputs[side].disabled = Boolean(drawing?.bike);
+        if (document.activeElement !== shoulderInputs[side]) shoulderInputs[side].value = value;
+      }
+      document.getElementById("roadShoulderSurfaceRow").hidden = !any;
+      if (document.activeElement !== shoulderSurface) shoulderSurface.value = (targets ? targets.R[0].shoulders?.surface ?? targets.L[0].shoulders?.surface : defaults.shoulderSurface) ?? "asphalt";
+    }
+    function setShoulder(road, side, feet) {
+      const key = side === "L" ? "left" : "right";
+      road.shoulders = { ...(road.shoulders ?? {}), [key]: feet };
+      if (!(road.shoulders.left > 0) && !(road.shoulders.right > 0)) delete road.shoulders;
+    }
+    for (const side of ["L", "R"]) {
+      const input = shoulderInputs[side];
+      input.addEventListener("input", () => {
+        const feet = Math.round(Number(input.value) * 2) / 2;
+        if (!(feet >= 0 && feet <= MAX_SHOULDER_FEET)) return;
+        defaults[side === "L" ? "shoulderLeft" : "shoulderRight"] = feet;
+        const targets = shoulderTargets(sheets.selected);
+        if (!targets) return render();
+        setShoulder(...targets[side], feet);
+        changed();
+      });
+      input.addEventListener("change", () => render());
+    }
+    shoulderSurface.addEventListener("change", () => {
+      defaults.shoulderSurface = shoulderSurface.value;
+      const targets = shoulderTargets(sheets.selected);
+      if (!targets) return render();
+      for (const [road] of Object.values(targets)) if (road.shoulders) {
+        if (shoulderSurface.value === "concrete") road.shoulders.surface = "concrete"; else delete road.shoulders.surface;
+      }
+      changed();
+    });
     bindNumber(lanesInput, "lanes", 1, MAX_LANES, Math.round);
     bindNumber(widthInput, "laneWidth", MIN_LANE_WIDTH, MAX_LANE_WIDTH, value => Math.round(value * 2) / 2);
 
@@ -4833,8 +6121,9 @@
     // the road as a split or merge.
     function snapEdge(sheet, solved, point, radius, exclude = []) {
       let best = null;
+      if (drawing?.sidewalk || exclude.some(isSidewalk)) return null;
       for (const road of sheet.roads) {
-        if (exclude.includes(road)) continue;
+        if (exclude.includes(road) || isSidewalk(road)) continue;
         const shape = shapeOf(sheet, road, solved);
         const clear = feetToPixels(sheet, road.laneWidth);
         // A two-way road's left edges are its centerline, so only its outer edges snap.
@@ -4930,7 +6219,7 @@
         from.tapers = Object.fromEntries(Object.entries(from.tapers ?? {}).filter(([key]) => !key.startsWith("1:")));
       };
       const piece = (from, ends) => {
-        const made = { id: nextId(sheet.roads), lanes: from.lanes, laneWidth: from.laneWidth, perLaneWidths: from.perLaneWidths, laneWidths: structuredClone(from.laneWidths ?? {}), laneEndWidths: structuredClone(from.laneEndWidths ?? {}), laneTypes: structuredClone(from.laneTypes ?? {}), ends };
+        const made = { id: nextId(sheet.roads), lanes: from.lanes, laneWidth: from.laneWidth, perLaneWidths: from.perLaneWidths, laneWidths: structuredClone(from.laneWidths ?? {}), laneEndWidths: structuredClone(from.laneEndWidths ?? {}), laneTypes: structuredClone(from.laneTypes ?? {}), ...(from.shoulders ? { shoulders: { ...from.shoulders } } : {}), ...(from.sidewalk ? { sidewalk: from.sidewalk } : {}), ends };
         sheet.roads.push(made);
         return made;
       };
@@ -5008,6 +6297,10 @@
       const solved = solve(sheet);
       const e = drawing.start ? 1 : drawing.end ? 0 : window.StripeMaker.traffic.reversed ? 1 : 0;
       snapTarget = snapLane(sheet, solved, point, e);
+      if (drawing.sidewalk) {
+        snapTarget ??= crosswalkSnap(sheet, solved, point, defaults.sidewalkWidths[defaults.sidewalkType], drawing.start ?? drawing.end);
+        return snapTarget ? { x: snapTarget.x, y: snapTarget.y, target: snapTarget } : point;
+      }
       const approach = !snapTarget && window.StripeMaker.intersections?.laneAt(sheet, { e }, point);
       if (approach) snapTarget = { ...approach.point, approach };
       snapTarget ??= drawingDefaults().opposite ? null : snapEdge(sheet, solved, point, SNAP_PIXELS / sheet.view.scale);
@@ -5032,6 +6325,8 @@
       const sheet = sheets.selected;
       if (medianDraw && !event.buttons && sheet?.inchesPerPixel && active()) {
         medianDraw.cursor = medianDrawPoint(sheet, event.clientX, event.clientY);
+        medianDraw.pointer = sheets.toImage(event.clientX, event.clientY);
+        if (!medianDraw.points.length) checkFill(sheet);
         return drawOverlay();
       }
       if (!drawing || event.buttons || !sheet?.inchesPerPixel || !active()) return;
@@ -5073,6 +6368,21 @@
       const sheet = sheets.selected;
       if (!active() || !sheet?.inchesPerPixel || !press || event.target.closest(".roadNode, .roadControl, .medianPoint")) return;
       if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4) return;
+      // Before the first corner, a click in an enclosed area fills it.
+      if (medianDraw && !medianDraw.points.length) {
+        const at = sheets.toImage(event.clientX, event.clientY), radius = FILL_SNAP_PIXELS / sheet.view.scale;
+        let area = medianDraw.area && nearArea(medianDraw.area.raw, at, radius) ? medianDraw.area : null;
+        const last = medianDraw.checked && sheets.toScreen(medianDraw.checked);
+        if (!area && !(last && Math.hypot(last.x - event.clientX + workspaceOrigin().x, last.y - event.clientY + workspaceOrigin().y) < 8)) {
+          const found = enclosedArea(sheet, at, radius);
+          if (found.points) area = found;
+        }
+        if (area) {
+          if (medianDraw.pending) cancelAnimationFrame(medianDraw.pending);
+          medianDraw = null;
+          return placeMedian(sheet, area.points);
+        }
+      }
       if (medianDraw) {
         const point = medianDrawPoint(sheet, event.clientX, event.clientY);
         const { points } = medianDraw;
@@ -5100,6 +6410,8 @@
       if (Math.hypot(end.x - start.x, end.y - start.y) * sheet.view.scale < 4) return;
       const values = drawingDefaults();
       const road = { id: nextId(sheet.roads), lanes: values.lanes, laneWidth: values.laneWidth, perLaneWidths: values.perLaneWidths,
+        ...(drawing.sidewalk ? { sidewalk: values.sidewalk } : {}),
+        ...(!drawing.bike && !drawing.sidewalk && (defaults.shoulderLeft > 0 || defaults.shoulderRight > 0) ? { shoulders: { left: defaults.shoulderLeft || 0, right: defaults.shoulderRight || 0, ...(defaults.shoulderSurface === "concrete" ? { surface: "concrete" } : {}) } } : {}),
         ...(drawing.bike ? { laneTypes: structuredClone(values.laneTypes) } : {}), ends: [] };
       road.ends = [start, end].map(p => ({ joint: newJoint(sheet, p, road.id).id, sign: 1, length: null }));
       sheet.roads.push(road);
@@ -5109,7 +6421,8 @@
         if(p.target?.edge&&p.target.direct)feedEdge(sheet,road,e,
           Math.min(p.target.side==="R"?p.target.road.lanes-1:0,road.lanes-1),p.target.edgePoint);
         else if (p.target?.edge) attachToEdge(sheet, road, e, p);
-        else if (p.target) connect(sheet, road, e, Math.min(p.target.lane, road.lanes - 1), p.target);
+        else if (p.target?.crosswalk) alignToCrosswalk(sheet, road, e, p.target);
+        else if (p.target) joinRoads(sheet, road, e, Math.min(p.target.lane, road.lanes - 1), p.target);
       });
       if (values.opposite) addOpposite(sheet, road, values.opposite, values.median, false);
       [start, end].forEach((p, e) => {
@@ -5129,7 +6442,7 @@
         const joint = jointOf(sheet, road.ends[nextEnd].joint);
         const at = values.opposite ? { x: joint.x, y: joint.y } : solved.get(`${road.id}:${nextEnd}`);
         const anchor = { x: at.x, y: at.y, target: { road, e: nextEnd, lane: 0 } };
-        drawing = { start:null,end:null,[nextEnd?'start':'end']:anchor,cursor:anchor,last:road.id,bike:drawing.bike };
+        drawing = { start:null,end:null,[nextEnd?'start':'end']:anchor,cursor:anchor,last:road.id,bike:drawing.bike,sidewalk:drawing.sidewalk };
         selectedRoad = null;
       } else {
         drawing = null;
@@ -5261,7 +6574,15 @@
         const moving = attachments(sheet, joint).map(item => item.road);
         snapTarget = event.shiftKey ? null : snapLane(sheet, solved, wanted, e, road, lane);
         drag.moved = true;
-        const approach = !event.shiftKey && !snapTarget && window.StripeMaker.intersections?.laneAt(sheet, { road: road.id, e, lane }, wanted);
+        const crosswalk = isSidewalk(road) && !event.shiftKey && !snapTarget && crosswalkSnap(sheet, solved, wanted, road.laneWidth);
+        if (crosswalk) {
+          alignToCrosswalk(sheet, road, e, crosswalk);
+          snapTarget = crosswalk;
+          syncCurve(nodeRef(road, e), true);
+          renderSoon({ joints: [joint.id] });
+          return;
+        }
+        const approach = !event.shiftKey && !snapTarget && !isSidewalk(road) && window.StripeMaker.intersections?.laneAt(sheet, { road: road.id, e, lane }, wanted);
         if (approach) {
           alignLaneEnd(sheet, { road: road.id, e }, lane, approach.point, approach.angle);
           snapTarget = { ...approach.point, approach };
@@ -5288,7 +6609,8 @@
         if (snapTarget?.approach && event.type === "pointerup")
           window.StripeMaker.intersections.linkLane(drag.sheet, snapTarget.approach, { road: drag.road.id, e: drag.e }, drag.lane);
         else if (snapTarget?.edge && event.type === "pointerup") feedEdge(drag.sheet, drag.road, drag.e, drag.lane, snapTarget.edgePoint);
-        else if (snapTarget && event.type === "pointerup") connect(drag.sheet, drag.road, drag.e, drag.lane, snapTarget);
+        else if (snapTarget?.crosswalk) { if (event.type !== "pointerup") { const joint = jointOf(drag.sheet, drag.road.ends[drag.e].joint); if (drag.dir) joint.dir = { ...drag.dir }; else delete joint.dir; } }
+        else if (snapTarget && event.type === "pointerup") joinRoads(drag.sheet, drag.road, drag.e, drag.lane, snapTarget);
         // Joining roads changes the sheet's structure, so it redraws everything;
         // a plain move redraws the moved roads now and the rest shortly after.
         const moved = !snapTarget && { joints: [drag.road.ends[drag.e].joint] };
@@ -5410,6 +6732,25 @@
         selectedLane = { e, lane };
         setTaper({ mode });
       };
+      if (isSidewalk(road)) {
+        const name = road.sidewalk === "path" ? "Shared Use Path" : "Sidewalk";
+        // Continue from either end: a start is turned into an end first.
+        const carryOn = () => {
+          if (!e) { flipSidewalks(sheet, sidewalkGroup(sheet, road)); save(); window.StripeMaker.history.record(); }
+          const point = lanePoint(sheet, road, 1, 0, solve(sheet));
+          startDrawing({ start: { x: point.x, y: point.y, target: { road, e: 1, lane: 0 } }, sidewalk: true });
+        };
+        return [
+          { label: curveAngle(road)!=null ? "Use Freeform Curve" : "Make Circular Arc", run: () => {setRoadCurve(road,curveAngle(road)!=null?null:fitCurve(road,'arc'));if(road.arcAngle!=null)document.getElementById('roadArcAngleValue').focus();} },
+          curveAngle(road)==null && { label: curveOpen ? "Hide Curve Handle" : "Curve This End", run: () => (curveOpen ? hideCurve(node) : showCurve(node)) },
+          end.length != null && { label: "Straighten", run: () => straighten(sheet, road, e) },
+          "separator",
+          { label: `Continue ${name} From Here`, run: carryOn },
+          joined && { label: "Pull End Free", run: () => { detach(sheet, road, e); changed(); } },
+          "separator",
+          { label: `Delete ${name}`, run: deleteRoad },
+        ].filter(Boolean);
+      }
       return [
         { label: curveAngle(road)!=null ? "Use Freeform Curve" : "Make Circular Arc", run: () => {setRoadCurve(road,curveAngle(road)!=null?null:fitCurve(road,'arc'));if(road.arcAngle!=null)document.getElementById('roadArcAngleValue').focus();} },
         arcJoinGroup(sheet,road).length>1&&{label:"Fit Split/Merge Arcs",checked:arcJoinGroup(sheet,road).every(r=>r.arcJoinFit!==false),run:()=>{
@@ -5444,7 +6785,8 @@
     function crossingAt(sheet, road, point) {
       const solved = solve(sheet), mine = [road, pairOf(sheet, road)].filter(Boolean);
       const joints = new Set(mine.flatMap(r => r.ends.map(end => end.joint)));
-      return sheet.roads.find(other => !mine.includes(other) && !other.ends.some(end => joints.has(end.joint)) && insidePolygon(point,
+      if (isSidewalk(road)) return null;
+      return sheet.roads.find(other => !mine.includes(other) && !isSidewalk(other) && !other.ends.some(end => joints.has(end.joint)) && insidePolygon(point,
         [...boundary(shapeOf(sheet, other, solved), 0), ...boundary(shapeOf(sheet, other, solved), other.lanes).reverse()])) ?? null;
     }
     // Make Intersection: each road is cut back from the crossing, far enough to
@@ -5455,7 +6797,7 @@
     const NEARBY_CROSSING_FEET = 250;
     function crossings(sheet, roads) {
       const solved = solve(sheet);
-      const reps = roads.filter(road => { const partner = pairOf(sheet, road); return !partner || !roads.includes(partner) || road.id < partner.id; });
+      const reps = roads.filter(road => { const partner = pairOf(sheet, road); return !isSidewalk(road) && (!partner || !roads.includes(partner) || road.id < partner.id); });
       const lines = new Map(reps.map(road => {
         const line = shapeOf(sheet, road, solved).line, along = [0];
         for (let i = 1; i < line.length; i++) along.push(along[i - 1] + Math.hypot(line[i].x - line[i - 1].x, line[i].y - line[i - 1].y));
@@ -5815,7 +7157,7 @@
     function readIntersectionEnd(sheet, binding, solved) {
       const road = roadOf(sheet, binding.road);
       const e = binding.e;
-      if (!road || (e !== 0 && e !== 1)) return null;
+      if (!road || isSidewalk(road) || (e !== 0 && e !== 1)) return null;
       const joint = jointOf(sheet, road.ends[e].joint);
       const partner = pairOf(sheet, road);
       const here = attachments(sheet, joint, solved);
@@ -5912,7 +7254,7 @@
     // Each road's centerline and lane boundaries (sideways offsets right of travel,
     // per centerline point), for markings placed in its lanes.
     function laneTracks(sheet, solved = solve(sheet)) {
-      return sheet.roads.map(road => {
+      return sheet.roads.filter(road => !isSidewalk(road)).map(road => {
         const shape = shapeOf(sheet, road, solved);
         // Crosswalk bars follow the marked bike path, which can move across
         // physical lane boundaries at a drop/added-lane transition.
@@ -5935,17 +7277,37 @@
           bikeLanes:Array.from({length:road.lanes},(_,lane)=>Boolean(bikeType(road,lane))) };
       });
     }
-    window.StripeMaker.roadEditor = { selectedItem:()=>active() ? selectedMedian!=null?{kind:"medians",id:selectedMedian}:selectedRoad?{kind:"roads",id:selectedRoad.id}:null : null, splitLaneGroups, splitOppositeRoads, diagnostics: () => structuredClone({selectedRoad,selectedLane,selectedGore,selectedMedian,defaults,openCurves:[...openCurves],medianPoints}), render, renderSigns, renderMarkings, renderLater: (change = {}) => renderSoon(change),
+    window.StripeMaker.roadEditor = { isSidewalk, drivableAreas(sheet) { if (!sheet?.medians?.some(isPavement)) return []; const solved = solve(sheet); return sheet.medians.filter(m => isPavement(m) && m.points.length > 2).map(m => medianOutline(sheet, solved, m.points)); }, selectedItem:()=>active() ? selectedMedian!=null?{kind:"medians",id:selectedMedian}:selectedRoad?{kind:"roads",id:selectedRoad.id}:null : null, splitLaneGroups, splitOppositeRoads, movementCrossings: sheet => structuredClone(movementCrossings(sheet)), diagnostics: () => structuredClone({selectedRoad,selectedLane,selectedGore,selectedMedian,defaults,openCurves:[...openCurves],medianPoints}), render, renderSigns, renderMarkings, renderLater: (change = {}) => renderSoon(change),
       roadAt: (sheet, point) => roadAt(sheet, point), medianAt: (sheet, point) => medianAt(sheet, point),
       // Directed vehicle lanes and their actual lane-to-lane continuations.
       // Geometric matches at a shared joint include implicit parallel lanes;
       // coincident roads with different joints never connect.
       simulatorNetwork(sheet) {
         const solved = solve(sheet), lanes = [], connections = [], laneChangePairs = [], byKey = new Map();
+        // Lane changes never cross a marking that prohibits crossing or a
+        // channelizing island. MUTCD 2009 3B.04: a solid double white lane line
+        // prohibits crossing; 3B.05: a channelizing line (wide or double solid
+        // white) forms gores and islands. Hand-placed lines resolve as drawn
+        // (later lines replace earlier ones). Striped, grass and concrete
+        // medians over a lane boundary block it too; unstriped flush pavement
+        // (painted, no color) does not.
+        const PROHIBITED_LINES = new Set(['channelizing', 'doubleSolid']);
+        const islands = (sheet.medians ?? []).filter(m => m.points?.length > 2 && !((m.type ?? m.surface) === 'painted' && m.color === 'none'))
+          .map(m => medianOutline(sheet, solved, m.points));
+        const prohibitedRanges = (road, k) => {
+          let pieces = [];
+          for (const line of sheet.lines ?? []) {
+            if (line.on?.road !== road.id || line.on.k !== k) continue;
+            const a = Math.min(line.from, line.to), b = Math.max(line.from, line.to);
+            pieces = pieces.flatMap(p => p.b <= a || p.a >= b ? [p] : [...(p.a < a ? [{ ...p, b: a }] : []), ...(p.b > b ? [{ ...p, a: b }] : [])]);
+            pieces.push({ a, b, prohibited: PROHIBITED_LINES.has(line.style) });
+          }
+          return pieces.filter(p => p.prohibited && p.b > p.a).map(p => [p.a, p.b]);
+        };
         for (const road of sheet.roads ?? []) {
           const shape = shapeOf(sheet, road, solved), stations = [0];
           for (let i = 1; i < shape.line.length; i++) stations.push(stations.at(-1) + Math.hypot(shape.line[i].x - shape.line[i - 1].x, shape.line[i].y - shape.line[i - 1].y));
-          const vehicleLanes = Array.from({ length: road.lanes }, (_, lane) => lane).filter(lane => !bikeType(road, lane));
+          const vehicleLanes = isSidewalk(road) ? [] : Array.from({ length: road.lanes }, (_, lane) => lane).filter(lane => !bikeType(road, lane));
           const conflicts = vehicleLanes.some((lane, i) => i && lane > vehicleLanes[i - 1] + 1) ? bikeConflicts(sheet, road, shape, solved) : new Map();
           for (let index = 1; index < vehicleLanes.length; index++) {
             const from = vehicleLanes[index - 1], to = vehicleLanes[index], blocked = [], crossings = [];
@@ -5953,6 +7315,16 @@
             for (let i = 1; i < shape.line.length; i++) {
               const hasGap = k => Array.from({ length: to - from }, (_, j) => from + j).some(lane => shape.laneBounds[k][lane + 1][0] - shape.laneBounds[k][lane][1] > inchesToPixels(sheet, 1));
               if (hasGap(i - 1) || hasGap(i)) blocked.push([stations[i - 1] / stations.at(-1), stations[i] / stations.at(-1)]);
+            }
+            for (let k = from + 1; k <= to; k++) blocked.push(...prohibitedRanges(road, k));
+            if (islands.length) {
+              // Both lane centers and every boundary between them.
+              const laterals = [i => (shape.laneBounds[i][from][0] + shape.laneBounds[i][from][1]) / 2,
+                i => (shape.laneBounds[i][to][0] + shape.laneBounds[i][to][1]) / 2,
+                ...Array.from({ length: to - from }, (_, j) => i => shape.laneBounds[i][from + j][1])];
+              const probes = laterals.map(lateral => offset(shape.line, lateral));
+              const covered = i => probes.some(points => islands.some(outline => insidePolygon(points[i], outline)));
+              for (let i = 1; i < shape.line.length; i++) if (covered(i - 1) || covered(i)) blocked.push([stations[i - 1] / stations.at(-1), stations[i] / stations.at(-1)]);
             }
             // FDM 2027 223.3.2 / 223.5.2: cross ordinary bike lanes at
             // their modeled conflict striping; never drive along a bike lane.
@@ -6027,13 +7399,14 @@
       focusMedian: id => { window.StripeMaker.showEditor("elementsEditor"); selectMedian(id); },
       // A road's pavement outline (sheet pixels), for selection.
       outline: (sheet, road) => {
-        const shape = shapeOf(sheet, road, lastSolved?.sheet === sheet ? lastSolved.solved : solve(sheet)), margin = inchesToPixels(sheet, PAVEMENT_MARGIN_INCHES);
-        return [...boundary(shape, 0, -margin), ...boundary(shape, road.lanes, margin).reverse()];
+        const shape = shapeOf(sheet, road, lastSolved?.sheet === sheet ? lastSolved.solved : solve(sheet));
+        return [...boundary(shape, 0, -outerMargin(sheet, road, "L")), ...boundary(shape, road.lanes, outerMargin(sheet, road, "R")).reverse()];
       },
       medianOutline: (sheet, median) => medianOutline(sheet, medianSolve(sheet), median.points),
       crossSection: sheet => crossSectionOf(sheet, lastSolved?.sheet === sheet ? lastSolved.solved : solve(sheet)), flush: () => refreshTimer && render(), laneTracks, lanePoint, solve, pairOf: (sheet, road) => pairOf(sheet, road), intersectionEnd, intersectionEnds, moveIntersectionEnd, alignLaneEnd,
-      pavementMarginFeet: PAVEMENT_MARGIN_INCHES / 12,
+      pavementMarginFeet: PAVEMENT_MARGIN_INCHES / 12, shoulderFeet, snapMedian: (sheet, point, exclude = new Set()) => snapMedian(sheet, point, exclude),
       tidyGores:pruneGores,
+      goreKeys: sheet => [...goreCandidates(sheet, solve(sheet)).keys()],
       drawIntersectionGores(sheet,item,layers,solved,cuts=[]) {
         const candidates=goreCandidates(sheet,solved??solve(sheet));
         for(const gore of sheet.gores??[])if(gore.intersection===item.id) {
@@ -6055,7 +7428,8 @@
       // FDOT 711-001 sheet 8: 8" white outline; double 6" yellow,
       // 4" clear gap (10" between marking centerlines).
       medianEdgeCuts,
-      paintedMedianStyle: { whiteLineFeet: GORE_LINE_INCHES / 12, doubleOffsetFeet: (DOUBLE_GAP_INCHES + LINE_INCHES) / 12 },
+      noseEdges, drawPaddingStripes,
+      paintedMedianStyle: { whiteLineFeet: GORE_LINE_INCHES / 12, doubleOffsetFeet: (DOUBLE_GAP_INCHES + LINE_INCHES) / 12, stripeFeet: GORE_STRIPE_INCHES / 12 },
       medianStyle: { grass: GRASS, concrete: CONCRETE, curb: CURB, curbFeet: CURB_INCHES / 12 } };
     render();
   });
