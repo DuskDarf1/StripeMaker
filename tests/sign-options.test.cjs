@@ -57,6 +57,21 @@ test('three-digit route legends fit without shrinking published numeral heights'
   }
  }
 });
+test('wide Interstate and state shields replace every sample numeral',()=>{
+ for(const [code,original] of [['M1-1a','243'],['M1-5','218']]){
+  const artwork=art(code);
+  for(const entry of signs.filter(e=>e.code===code&&e.variant.includes('3 digits'))){
+   const {paths,fields}=artwork[entry.id];
+   const route=fields.find(field=>field.key==='route');
+   assert.equal(route.original,original,entry.variant);
+   for(const number of ['297','888']){
+    const rendered=D.compose(paths,fields,{route:number},alphabets,entry.box);
+    assert.equal(rendered.length,paths.length,`${entry.variant}: ${number}`);
+    for(const sampleDigit of paths.slice(-3))assert(!rendered.includes(sampleDigit),`${entry.variant}: ${number}`);
+   }
+  }
+ }
+});
 test('route numeral outlines center on the shield centerline for every digit count',()=>{
  for(const code of ['M1-1','M1-1a','M1-4','M1-5','M1-6']){
   const artwork=art(code);

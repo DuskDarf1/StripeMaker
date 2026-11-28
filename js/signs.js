@@ -9,6 +9,7 @@
   const assetURL = path => {
     const url=new URL(path,assetBase);
     if(/(?:florida\.js|FTP-612-25)/.test(path))url.searchParams.set('v','state-guide-2');
+    if(/\/M1-(?:1a|5)\.js$/.test(path))url.searchParams.set('v','route-number-1');
     return url.href;
   };
   document.addEventListener('DOMContentLoaded', () => {

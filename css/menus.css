@@ -3,6 +3,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  isolation: isolate;
   padding: 2rem 1.5rem 4.5rem;
 }
 

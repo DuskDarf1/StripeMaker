@@ -1056,7 +1056,17 @@
         "min": 1,
         "max": 999,
         "step": 1,
-        "routeDigits": true
+        "routeDigits": true,
+        "variantOverrides": {
+          "3 digits": {
+            "roi": [
+              0.13,
+              0.87,
+              0.3,
+              0.88
+            ]
+          }
+        }
       },
       {
         "key": "state",
@@ -1109,7 +1119,18 @@
         "min": 1,
         "max": 999,
         "step": 1,
-        "routeDigits": true
+        "routeDigits": true,
+        "variantOverrides": {
+          "3 digits": {
+            "roi": [
+              0.09,
+              0.91,
+              0.12,
+              0.88
+            ],
+            "fitWidth": true
+          }
+        }
       }
     ],
     "M1-6": [
