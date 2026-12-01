@@ -134,3 +134,20 @@ test('centerline transition trades inside width while keeping total pavement wid
  }
  assert.equal(endWidth(s,a,1,0),0);
 });
+test('a link joined at both ends tapers linearly over its whole length',()=>{
+ const wide={...road(1,12,1,2),lanes:1},link={...road(2,12,2,3),lanes:1},narrow={...road(3,10,3,4),lanes:1};
+ const s={roads:[wide,link,narrow],joints:[{id:1},{id:2,links:[{a:1,ai:0,b:2,bi:0}]},{id:3,links:[{a:3,ai:0,b:2,bi:0}]},{id:4}]};
+ assert.equal(endWidth(s,link,0,0),12);assert.equal(endWidth(s,link,1,0),10);
+ for(const f of [0,.25,.5,.75,1])assert(Math.abs(laneAt(s,link,0,f)-(12-2*f))<1e-9,`linear at ${f}`);
+ // Cut pieces keep the same straight taper.
+ const [before,after]=splitWidths(s,link,.4);
+ const b={...road(21,12,2,5),lanes:1,widthProfiles:before},c={...road(22,12,5,3),lanes:1,widthProfiles:after};
+ const cut={roads:[wide,b,c,narrow],joints:[{id:1},{id:2,links:[{a:1,ai:0,b:21,bi:0}]},{id:5,links:[{a:22,ai:0,b:21,bi:0}]},{id:3,links:[{a:3,ai:0,b:22,bi:0}]},{id:4}]};
+ for(let i=0;i<=10;i++){
+  assert(Math.abs(laneAt(cut,b,0,i/10)-laneAt(s,link,0,.4*i/10))<1e-9);
+  assert(Math.abs(laneAt(cut,c,0,i/10)-laneAt(s,link,0,.4+.6*i/10))<1e-9);
+ }
+ // Free at its start, the road still holds its own width to mid-length.
+ s.joints[1].links=[];
+ assert.equal(laneAt(s,link,0,.25),12);assert(laneAt(s,link,0,.75)>10&&laneAt(s,link,0,.75)<12);
+});

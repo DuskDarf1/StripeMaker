@@ -31,16 +31,25 @@
     let tracks = new Map(), drawn = new Map(), tracksReady = true;
     // The next marking's settings; a selected marking's settings show instead.
     const draft = { type: 'through', text: '', gap: C.LINE_GAP.min, route: '95', size: 'arterial', speed: 'fast',
-      contrast: false, contrastStyle: 'border', all: false, spacing: C.ARROW_SPACING, width: C.CROSSWALK.width };
+      contrast: false, contrastStyle: 'border', contrastAlternative: false, all: false, spacing: C.ARROW_SPACING, width: C.CROSSWALK.width };
 
     const active = () => !panel.hidden && tab === 'lateral';
     const current = () => sheets.selected?.markings?.find(m => m.id === selected) ?? null;
     const model = () => current() ?? draft;
+    // The draft's contrast as stored on a marking: Border, Block, or the
+    // alternative black-on-both-sides contrast.
+    const draftContrast = () => draft.contrastAlternative ? 'alternative' : draft.contrastStyle;
+    // Contrast width (in) shown when a marking has none of its own.
+    const contrastDefault = m => 12 * ((m === draft ? draft.contrastAlternative : m.contrast === 'alternative') ? C.ALTERNATIVE_CONTRAST
+      : kindOf(m) === 'crosswalk' ? C.CONTRAST.bar : m.type === 'stopLine' ? C.CONTRAST.stopLine : C.CONTRAST.border);
     const copyOptions = (from, to) => {
-      for (const key of ['customImage', 'imageWidth', 'imageLength', 'imageOffset', 'variant', 'message', 'extent', 'count', 'tableWidth', 'tone', 'enhanced', 'crosswalkColor', 'hideTransverse', 'evenBars', 'barSpacing', 'barStyle', 'forceBars', 'barAngle', 'aesthetic', 'aestheticColor', 'aestheticImage', 'imageFit']) if (from[key] != null) to[key] = from[key];
+      for (const key of ['contrastWidth', 'customImage', 'imageWidth', 'imageLength', 'imageOffset', 'variant', 'message', 'extent', 'count', 'tableWidth', 'tone', 'enhanced', 'crosswalkColor', 'hideTransverse', 'evenBars', 'barSpacing', 'barStyle', 'forceBars', 'barAngle', 'aesthetic', 'aestheticColor', 'aestheticImage', 'imageFit']) if (from[key] != null) to[key] = from[key];
       return to;
     };
     const ppf = sheet => 12 / sheet.inchesPerPixel;
+    // Square contrast corners: sharp letter and arrow points up to 10x the
+    // border width stay pointed; sharper ones are beveled, never rounded.
+    const MITER_LIMIT = 10;
     const tell = text => { get('markingStatus').textContent = text; };
     const kindOf = m => C.find(m.type)?.kind;
     const svg = (tag, attrs, parent) => {
@@ -88,7 +97,8 @@
       if (solved) solved.markingTracks = { key: trackGeometryKey(sheet), tracks };
       return tracks;
     }
-    const trackKey = on => (on.road != null ? `r:${on.road}` : `i:${on.intersection}:${on.approach}:${on.incoming ? 'in' : 'out'}`);
+    const trackKey = on => (on.road != null ? `r:${on.road}` : on.movement != null ? `i:${on.intersection}:m:${on.movement}`
+      : `i:${on.intersection}:${on.approach}:${on.incoming ? 'in' : 'out'}`);
     const laneIndex = (track, on) => (on.road != null ? on.lane : track.lanes?.indexOf(on.lane));
     const laneRef = (track, k) => (track.on.road != null ? { ...track.on, lane: k } : { ...track.on, lane: track.lanes[k] });
     // Position and lane edges at distance d along a track; past either end the
@@ -113,6 +123,95 @@
         edges: bounds[i].map((e, k) => [e[0] + (bounds[i + 1][k][0] - e[0]) * f, e[1] + (bounds[i + 1][k][1] - e[1]) * f]),
       };
     }
+    // Repeats carry on upstream across road nodes, through the lanes feeding
+    // this one. Each step is the road lane explicitly linked into this lane's
+    // start; failing that, a road lane whose end meets it (lane centers within
+    // CHAIN_FEET, heading the same way; for a road, ending at the same joint).
+    // A segment's `start` is where that track's 0 falls in the first track's
+    // distance (negative upstream). Through an ordinary intersection, a lane
+    // leaving an outgoing mouth (or an outgoing approach lane) carries on
+    // back along the straightest movement into it, then onto the road lane
+    // ending at that movement's incoming mouth. A step's `joinAt` is where
+    // the downstream track's 0 falls along the upstream track (default its
+    // length): a movement runs mouth to mouth, overlapping approach lanes.
+    // Copies are never stamped on a movement (inside the intersection).
+    const CHAIN_FEET = 1.5, CHAIN_STEPS = 64, chainCache = new WeakMap();
+    const laneCenter = (p, lane) => { const c = (p.edges[lane][0] + p.edges[lane][1]) / 2; return { x: p.x + p.n.x * c, y: p.y + p.n.y * c }; };
+    function upstreamOf(sheet, track, lane) {
+      const road = track.on.road != null ? sheet.roads.find(r => r.id === track.on.road) : null;
+      const joint = road && sheet.joints.find(j => j.id === road.ends[0].joint);
+      if (road && !joint) return null;
+      for (const l of joint?.links ?? []) {
+        if (l.pair || l.beside || typeof l.ai !== 'number' || typeof l.bi !== 'number') continue;
+        const other = l.b === road.id && l.bi === lane ? [l.a, l.ai] : l.a === road.id && l.ai === lane ? [l.b, l.bi] : null;
+        const from = other && sheet.roads.find(r => r.id === other[0]);
+        const t = from && from.ends[1].joint === joint.id && tracks.get(`r:${from.id}`);
+        if (t && other[1] < t.count) return { track: t, lane: other[1] };
+      }
+      const start = at(track, 0), point = laneCenter(start, lane), limit = CHAIN_FEET * ppf(sheet);
+      let best = null;
+      for (const t of tracks.values()) {
+        if (t.on.road == null || t === track) continue;
+        if (joint && sheet.roads.find(r => r.id === t.on.road)?.ends[1].joint !== joint.id) continue;
+        const end = at(t, t.length);
+        if (end.t.x * start.t.x + end.t.y * start.t.y < 0.9) continue;
+        end.edges.forEach((_, j) => {
+          const c = laneCenter(end, j), d = Math.hypot(c.x - point.x, c.y - point.y);
+          if (d <= limit && (!best || d < best.d)) best = { track: t, lane: j, d };
+        });
+      }
+      return best ? { track: best.track, lane: best.lane } : throughIntersection(sheet, track, lane, start, point);
+    }
+    // The movement feeding an outgoing approach lane: this track's own lane
+    // when it is one, otherwise the outgoing lane whose mouth this lane
+    // starts from. Several movements: the straightest (a through movement).
+    function throughIntersection(sheet, track, lane, start, point) {
+      if (track.movement) return null;
+      let out = track.on.intersection != null && track.on.incoming === false ? { on: track.on, lane: track.lanes[lane] } : null;
+      if (!out && track.on.road != null) {
+        const limit = CHAIN_FEET * ppf(sheet);
+        for (const t of tracks.values()) {
+          if (t.movement || t.on.intersection == null || t.on.incoming !== false) continue;
+          const end = at(t, t.length);
+          if (end.t.x * start.t.x + end.t.y * start.t.y < 0.9) continue;
+          end.edges.forEach((_, j) => {
+            const c = laneCenter(end, j), d = Math.hypot(c.x - point.x, c.y - point.y);
+            if (d <= limit && (!out || d < out.d)) out = { on: t.on, lane: t.lanes[j], d };
+          });
+        }
+      }
+      const item = out && sheet.intersections?.find(i => i.id === out.on.intersection);
+      let best = null;
+      for (const m of item?.movements ?? []) {
+        if (m.to !== out.on.approach || m.output !== out.lane) continue;
+        const t = tracks.get(`i:${item.id}:m:${m.id}`);
+        if (!t) continue;
+        const a = at(t, 0).t, b = at(t, t.length).t, turn = Math.acos(Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y)));
+        if (!best || turn < best.turn) best = { track: t, turn };
+      }
+      if (!best) return null;
+      const join = nearestAlong(best.track, point);
+      return { track: best.track, lane: 0, joinAt: Math.max(0, Math.min(best.track.length, join?.d ?? best.track.length)) };
+    }
+    function chainOf(sheet, track, lane) {
+      let byLane = chainCache.get(tracks);
+      if (!byLane) chainCache.set(tracks, byLane = new Map());
+      const key = `${track.key}:${lane}`;
+      if (byLane.has(key)) return byLane.get(key);
+      const chain = [{ track, lane, start: 0 }], seen = new Set([key]);
+      for (let step = upstreamOf(sheet, track, lane); step && chain.length < CHAIN_STEPS; step = upstreamOf(sheet, step.track, step.lane)) {
+        const id = `${step.track.key}:${step.lane}`;
+        if (seen.has(id)) break;
+        seen.add(id);
+        const span = step.joinAt ?? step.track.length;
+        chain.push({ track: step.track, lane: step.lane, span, start: chain.at(-1).start - span });
+      }
+      byLane.set(key, chain);
+      return chain;
+    }
+    // The chain segment holding distance d (past the last, the last one, which
+    // continues straight).
+    const segmentAt = (chain, d) => chain.find(s => d >= s.start) ?? chain.at(-1);
     // The track and lane under a sheet point, with its distance along the track.
     function ensureTracks() {
       if (!tracksReady) { tracks = collect(sheets.selected); tracksReady = true; }
@@ -135,7 +234,8 @@
           const lane = p.edges.findIndex(([l, r]) => side >= l && side <= r);
           if (lane < 0) continue;
           const distance = Math.abs(side - (p.edges[lane][0] + p.edges[lane][1]) / 2);
-          if (!best || distance < best.distance) best = { track, lane, d, distance };
+          // A road or approach lane wins over a movement path overlapping it.
+          if (!best || (best.track.movement && !track.movement) || (Boolean(best.track.movement) === Boolean(track.movement) && distance < best.distance)) best = { track, lane, d, distance };
         }
       }
       return best;
@@ -205,6 +305,19 @@
       const probe = C.build(marking, lanes(frame(track.length - back * k).edges));
       const copies = C.repeats(marking).map(offset => {
         const front = track.length - (back + offset) * k;
+        // A repeat whose middle falls upstream of this lane's start goes on
+        // the lane feeding it, laid out there like a marking of its own.
+        if (offset && front - (probe.length / 2) * k < 0) {
+          const segment = segmentAt(chainOf(sheet, track, lane), front - (probe.length / 2) * k);
+          if (segment.track !== track) {
+            if (segment.track.movement) return null;
+            const subset = marking.laneSubset?.map(i => chainOf(sheet, track, i).find(s => s.track === segment.track && s.start === segment.start)?.lane);
+            if (subset?.some(i => i == null)) return null;
+            const sub = layout(sheet, { ...marking, repeat: undefined, laneSubset: subset, on: laneRef(segment.track, segment.lane),
+              back: (segment.track.length - (front - segment.start)) / k });
+            return sub?.copies[0] ?? null;
+          }
+        }
         const middle = frame(front - (probe.length / 2) * k);
         // A spiral can remove a circulating lane at this station. Do not
         // stamp the vanished lane's copy on its neighbor or the island.
@@ -220,7 +333,10 @@
         const hit = box(parts.flatMap(part => part.rings.flat()), middle.t);
         return { parts, hit, on: laneRef(track, lane), lanes: marking.laneSubset?.map(i => laneRef(track, i)) ?? [laneRef(track, lane)], center: place()([0, built.length / 2]) };
       }).filter(Boolean);
-      const tail = frame(track.length - (back + (marking.repeat?.length ?? 0) + probe.length) * k);
+      const tailAt = track.length - (back + (marking.repeat?.length ?? 0) + probe.length) * k;
+      const tailSegment = tailAt < 0 && marking.repeat?.length ? segmentAt(chainOf(sheet, track, lane), tailAt) : null;
+      const tail = tailSegment && tailSegment.track !== track
+        ? laneCenter(at(tailSegment.track, tailAt - tailSegment.start), tailSegment.lane) : frame(tailAt);
       return { track, lane, length: probe.length, copies, repeatPoint: { x: tail.x, y: tail.y } };
     }
     // A marking's pick area and outline: the rectangle around it, square to
@@ -254,7 +370,7 @@
         const attrs = { d: part.rings.map(pathData).join(''), fill: part.fill, 'fill-rule': part.rule };
         // Contrast borders: the outline stroked under the paint, round at corners
         // so the black stays the same width around arrow tips.
-        if (part.stroke) Object.assign(attrs, { stroke: part.strokeColor ?? '#000000', 'stroke-width': (part.stroke * ppf(sheet)).toFixed(3), 'stroke-linejoin': 'round' });
+        if (part.stroke) Object.assign(attrs, { stroke: part.strokeColor ?? '#000000', 'stroke-width': (part.stroke * ppf(sheet)).toFixed(3), 'stroke-linejoin': part.join ?? 'round', ...(part.join === 'miter' ? { 'stroke-miterlimit': MITER_LIMIT } : {}) });
         svg('path', attrs, parent);
       }
     }
@@ -362,7 +478,7 @@
     }
     // Where the crosswalk's centerline crosses each lane line and lane center, with
     // that lane's direction of travel, for special emphasis bars (sheet 9).
-    function barsAcross(a, b, sheet = sheets.selected) {
+    function barsAcross(a, b, sheet = sheets.selected, solved) {
       const bars = [], centers = [];
       const hit = (p, q) => {
         const d1 = { x: b.x - a.x, y: b.y - a.y }, d2 = { x: q.x - p.x, y: q.y - p.y };
@@ -381,7 +497,10 @@
       const addBar = bar => {
         if (bar && !bars.some(other => Math.hypot(other.x - bar.x, other.y - bar.y) < ppf(sheet) * 0.02)) bars.push(bar);
       };
-      for (const track of tracks.values()) {
+      const covered = new Set();
+      for (const original of tracks.values()) {
+        if (original.movement) continue;  // movementBars fills in movements
+        const track = carryIntoIntersection(original, sheet);
         // A gore has two different edges at one lane boundary. Keep both,
         // and locate each lane center within its own riding space.
         const at = Array.from({ length: track.count }, (_, lane) => [0, 1].map(side => firstHit(
@@ -398,6 +517,14 @@
             addBar(left);
             addBar(right);
           } else if (left && right) addBar({ x: (left.x + right.x) / 2, y: (left.y + right.y) / 2, t: left.t });
+          // A skewed crosswalk can cross a lane's two edges on different
+          // pieces (a road and the approach it joins): the lane's center
+          // is still where its own centerline crosses.
+          else if (left || right) addBar(firstHit(track.line.map((p, i) => {
+            const offset = (track.bounds[i][k][0] + track.bounds[i][k][1]) / 2, t = track.tangents[i];
+            return { x: p.x - t.y * offset, y: p.y + t.x * offset };
+          })));
+          if ((left || right) && track.lanes) covered.add(`${track.key}:${track.lanes[k]}`);
           if (k > 0 && !track.bikeLanes?.[k] && !track.bikeLanes?.[k - 1]) {
             addBar(at[k - 1][1]);
             if (track.paintedGoreBoundaries?.[k]) addBar(left);
@@ -412,12 +539,95 @@
       // bounding line (711-001 sheet 9 lane-line bar placement). Deduplicate
       // coincident shared edges at a gore tip.
       for (const edge of app.roadEditor.paintedGoreEdges?.(sheet) ?? []) addBar(firstHit(edge));
+      movementBars(a, b, sheet, solved, firstHit, covered).forEach(bar => {
+        if (!bars.some(other => Math.hypot(other.x - bar.x, other.y - bar.y) < ppf(sheet) * MOVEMENT_BAR_MERGE_FEET)) bars.push(bar);
+      });
       // A two-way road's centerline: two left edges 10" apart (no median).
       const k = ppf(sheet);
+      // One bar centered on the double yellow replaces the two edge bars
+      // (24" bars 10" apart would otherwise overlap into one wide block).
+      const pairs = [];
       centers.forEach((p, i) => centers.slice(i + 1).forEach(q => {
-        if (Math.hypot(p.x - q.x, p.y - q.y) < k && p.t.x * q.t.x + p.t.y * q.t.y < -0.5) bars.push({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, t: p.t });
+        if (Math.hypot(p.x - q.x, p.y - q.y) < k && p.t.x * q.t.x + p.t.y * q.t.y < -0.5) pairs.push([p, q]);
       }));
+      const near = (bar, p, d) => Math.hypot(bar.x - p.x, bar.y - p.y) < k * d;
+      for (const [p, q] of pairs) {
+        const mid = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, t: p.t };
+        for (let i = bars.length - 1; i >= 0; i--) if (near(bars[i], p, 0.02) || near(bars[i], q, 0.02) || near(bars[i], mid, 0.5)) bars.splice(i, 1);
+        bars.push(mid);
+      }
       return bars;
+    }
+    // Inside an intersection there are no lane lines: its movements are the
+    // lanes. Bars go on each movement's two edges and its center (the same
+    // lane-line/lane-center layout as 711-001 sheet 9), turned to the
+    // movement's direction, for the movements entering or leaving the
+    // approach the crosswalk crosses. Movements sharing an edge (neighboring
+    // lanes, or the two sides of a centerline 10" apart) give one bar, so
+    // candidates closer than MOVEMENT_BAR_MERGE_FEET merge to their average.
+    const MOVEMENT_BAR_MERGE_FEET = 2.5;
+    // An ordinary intersection's approach lanes end where its curbs start
+    // curving in (the throat). A crosswalk there (often skewed, at a median
+    // nose) still crosses those lanes, so for bars they carry on straight
+    // halfway to the center; movements only fill in deeper inside.
+    function carryIntoIntersection(track, sheet) {
+      const item = track.on?.intersection != null && track.on.road == null && !track.movement && !track.markingLaneEdges && sheet?.intersections?.find(i => i.id === track.on.intersection);
+      if (!item || item.kind === 'roundabout' || track.line.length < 2) return track;
+      const inner = track.on.incoming ? track.line.length - 1 : 0, p = track.line[inner], t = track.tangents[inner];
+      const reach = Math.hypot(item.x - p.x, item.y - p.y) / 2, sign = track.on.incoming ? 1 : -1;
+      if (reach < 1) return track;
+      const q = { x: p.x + t.x * reach * sign, y: p.y + t.y * reach * sign };
+      const add = (list, value) => track.on.incoming ? [...list, value] : [value, ...list];
+      return { ...track, line: add(track.line, q), bounds: add(track.bounds, track.bounds[inner]), tangents: add(track.tangents, t) };
+    }
+    function movementBars(a, b, sheet, solved, firstHit, covered = new Set()) {
+      if (!sheet?.intersections?.some(item => item.movements?.length)) return [];
+      const k = ppf(sheet), mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const byMovement = new Map();
+      for (const target of app.intersections?.lineTargets?.(sheet, solved) ?? []) {
+        if (target.on?.movement == null || target.key.includes(':roundabout:')) continue;
+        const key = `${target.on.intersection}:${target.on.movement}`;
+        if (!byMovement.has(key)) byMovement.set(key, { intersection: target.on.intersection, movement: target.on.movement });
+        byMovement.get(key)[target.on.side] = target.points;
+      }
+      const found = [];
+      for (const entry of byMovement.values()) {
+        if (!entry.L || !entry.R) continue;
+        const left = firstHit(entry.L), right = firstHit(entry.R);
+        if (!left || !right) continue;
+        const item = sheet.intersections.find(i => i.id === entry.intersection), m = item?.movements?.find(x => x.id === entry.movement);
+        if (!m) continue;
+        const center = p => ({ x: (entry.L[p].x + entry.R[p].x) / 2, y: (entry.L[p].y + entry.R[p].y) / 2 });
+        const into = unitVector(entry.L[0], entry.L[1]), out = unitVector(entry.L.at(-2), entry.L.at(-1));
+        found.push({ item, m, left, right, turn: Math.acos(Math.max(-1, Math.min(1, into.x * out.x + into.y * out.y))), mouths: [[m.from, center(0)], [m.to, { x: (entry.L.at(-1).x + entry.R.at(-1).x) / 2, y: (entry.L.at(-1).y + entry.R.at(-1).y) / 2 }]] });
+      }
+      // The approach the crosswalk crosses: the movement mouth nearest its middle, per intersection.
+      const nearest = new Map();
+      for (const f of found) for (const [approach, p] of f.mouths) {
+        const d = Math.hypot(p.x - mid.x, p.y - mid.y), best = nearest.get(f.item.id);
+        if (!best || d < best.d) nearest.set(f.item.id, { d, approach });
+      }
+      // One movement per approach lane: where a lane's movements fan out
+      // (through plus turns), the straightest one stands for that lane.
+      const perLane = new Map();
+      for (const f of found) {
+        const approach = nearest.get(f.item.id)?.approach;
+        if (f.m.from !== approach && f.m.to !== approach) continue;
+        const lane = `${f.item.id}:${f.m.from === approach ? `in:${f.m.input}` : `out:${f.m.output}`}`, best = perLane.get(lane);
+        // A lane whose approach lane the crosswalk already crosses keeps
+        // those bars (same geometry as the rest of the approach).
+        if (covered.has(f.m.from === approach ? `i:${f.item.id}:${approach}:in:${f.m.input}` : `i:${f.item.id}:${approach}:out:${f.m.output}`)) continue;
+        if (!best || f.turn < best.turn) perLane.set(lane, f);
+      }
+      const candidates = [];
+      for (const f of perLane.values()) candidates.push(f.left, f.right, { x: (f.left.x + f.right.x) / 2, y: (f.left.y + f.right.y) / 2, t: f.left.t });
+      const clusters = [];
+      for (const bar of candidates) {
+        const near = clusters.find(c => Math.hypot(c.x - bar.x, c.y - bar.y) < k * MOVEMENT_BAR_MERGE_FEET);
+        if (!near) { clusters.push({ x: bar.x, y: bar.y, t: bar.t, n: 1 }); continue; }
+        near.x = (near.x * near.n + bar.x) / (near.n + 1); near.y = (near.y * near.n + bar.y) / (near.n + 1); near.n++;
+      }
+      return clusters.map(({ x, y, t }) => ({ x, y, t }));
     }
     const forceBars = m => m.forceBars ?? (m.barDirection === 'perpendicular');
     const unitVector = (a, b) => { const d = Math.hypot(b.x - a.x, b.y - a.y) || 1; return { x: (b.x - a.x) / d, y: (b.y - a.y) / d }; };
@@ -426,7 +636,7 @@
       if (!a || !b || Math.hypot(b.x - a.x, b.y - a.y) < k) return null;
       const feet = p => ({ x: p.x / k, y: p.y / k });
       const forced = forceBars(marking);
-      const bars = forced ? [] : barsAcross(a, b, sheet);
+      const bars = forced ? [] : barsAcross(a, b, sheet, solved);
       const g = C.crosswalk(marking, { ...feet(a), t: a.t }, { ...feet(b), t: b.t }, bars.map(bar => ({ ...feet(bar), t: bar.t, width:bar.width })));
       const parts = g.parts.map(part => ({ ...part, rings: part.rings.map(r => r.map(([x, y]) => ({ x: x * k, y: y * k }))) }));
       return { crosswalk: true, a, b, length: g.length, copies: [{ parts, hit: box(parts.length ? parts.flatMap(p => p.rings.flat()) : [a, b].flatMap(p => { const t = unitVector(a, b), h = (marking.width ?? C.CROSSWALK.width) * k / 2; return [{ x: p.x - t.y * h, y: p.y + t.x * h }, { x: p.x + t.y * h, y: p.y - t.x * h }]; }), unitVector(a, b)), center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } }] };
@@ -576,7 +786,11 @@
     function refreshOverlay() {
       cancelAnimationFrame(hoverFrame);hoverFrame=0;
       if (drag?.handle) return;  // keep the captured handle alive during a drag
+      // A redraw (pressing Shift updates the hover preview) keeps a focused
+      // handle focused, so Shift+arrow keys still reach it.
+      const focusedPart = overlay.contains(document.activeElement) ? document.activeElement.dataset.part : null;
       overlay.replaceChildren();
+      if (focusedPart) queueMicrotask(() => overlay.querySelector(`button[data-part="${focusedPart}"]`)?.focus({ preventScroll: true }));
       const sheet = sheets.selected;
       if (!sheet || panel.hidden || tab !== 'lateral') return;
       const screen = svg('svg', { class: 'markingPreview', 'aria-hidden': 'true' }, overlay);
@@ -625,10 +839,14 @@
       const k = ppf(sheet), item = C.find(draft.type);
       if (item.kind === 'word' && !C.textLines(draft.text).length) return null;
       const marking = candidate(found, 0, shift);
-      const length = C.build(marking, [{ left: -6, right: 6 }]).length;
+      // The lane's own width: words and arrows shrink on narrow lanes.
+      const [l, r] = at(found.track, found.d).edges[found.lane], half = (r - l) / k / 2;
+      const length = C.build(marking, [{ left: -half, right: half }]).length;
       let back = (found.track.length - found.d) / k - length / 2;
       let snapped = '';
-      if (item.kind === 'line' && back < SNAP_STOP_FEET) { back = 0; snapped = 'At the end of the lane.'; }
+      // Movement paths have no lane end to snap to.
+      if (found.track.movement) {}
+      else if (item.kind === 'line' && back < SNAP_STOP_FEET) { back = 0; snapped = 'At the end of the lane.'; }
       else if (item.kind !== 'line' && Math.abs(back - C.MESSAGE_BACK) < SNAP_MESSAGE_FEET) { back = C.MESSAGE_BACK; snapped = `${C.MESSAGE_BACK} ft back from the end of the lane.`; }
       back = Math.max(0, Math.min(back, found.track.length / k - length));
       marking.back = Math.max(0, back);
@@ -644,7 +862,7 @@
       if (item.fishhook && draft.fishhook) m.fishhook = true;
       if (draft.all || shift) m.all = true;
       copyOptions(draft, m);
-      if (draft.contrast) m.contrast = draft.contrastStyle;
+      if (draft.contrast) m.contrast = draftContrast();
       if (item.repeat) m.repeat = { length: 0, spacing: draft.spacing };
       return m;
     }
@@ -675,13 +893,13 @@
           if (found) {
             const p = at(found.track, found.d), left = p.edges[0][0], right = p.edges.at(-1)[1];
             const edge = d => snapEnd(sheet, { x: p.x + p.n.x * d, y: p.y + p.n.y * d });
-            const marking = copyOptions(draft, { id: 'preview', type: draft.type, a: edge(left), b: edge(right), width: draft.width, ...(draft.contrast ? { contrast: true } : {}) });
+            const marking = copyOptions(draft, { id: 'preview', type: draft.type, a: edge(left), b: edge(right), width: draft.width, ...(draft.contrast ? { contrast: draftContrast() } : {}) });
             return { point, shift, wholeCrosswalk: true, marking, layout: layoutCrosswalk(sheet, marking) };
           }
         }
         const snap = snapEnd(sheet, point);
         if (!crosswalkStart) return { point, shift, snap, layout: null };
-        const marking = copyOptions(draft, { id: 'preview', type: draft.type, a: crosswalkStart, b: snap, width: draft.width, ...(draft.contrast ? { contrast: true } : {}) });
+        const marking = copyOptions(draft, { id: 'preview', type: draft.type, a: crosswalkStart, b: snap, width: draft.width, ...(draft.contrast ? { contrast: draftContrast() } : {}) });
         return { point, shift, snap, marking, layout: layoutCrosswalk(sheet, marking) };
       }
       const found = placement(point, shift);
@@ -821,12 +1039,23 @@
           marking.a = shift(endPoint(sheet, drag.before.a, geometry)); marking.b = shift(endPoint(sheet, drag.before.b, geometry));
         }
       } else if (drag.part === 'repeat') {
-        const track = tracks.get(trackKey(marking.on));
-        const found = track && nearestAlong(track, point);
-        if (found == null) return;
-        const length = drawn.get(marking.id)?.length ?? 0;
-        const span = (track.length - found) / k - (marking.back ?? 0) - length;
-        marking.repeat = { ...(marking.repeat ?? { spacing: draft.spacing }), length: Math.max(0, Math.min(span, track.length / k)) };
+        // The handle follows the pointer upstream across road nodes, along
+        // the chain of lanes feeding this one.
+        const placed = drawn.get(marking.id), track = placed?.track ?? tracks.get(trackKey(marking.on));
+        if (!track) return;
+        const chain = chainOf(sheet, track, placed?.lane ?? laneIndex(track, marking.on));
+        let found = null;
+        for (const segment of chain) {
+          const near = nearestAlong(segment.track, point);
+          // A movement overlaps the approach lanes past its join: only its
+          // part upstream of the next segment counts.
+          if (near && segment.span != null && near.d > segment.span) continue;
+          if (near && (!found || near.distance < found.distance)) found = { d: segment.start + near.d, distance: near.distance };
+        }
+        if (!found) return;
+        const length = placed?.length ?? 0, reach = (track.length - chain.at(-1).start) / k - (marking.back ?? 0) - length;
+        const span = (track.length - found.d) / k - (marking.back ?? 0) - length;
+        marking.repeat = { ...(marking.repeat ?? { spacing: draft.spacing }), length: Math.max(0, Math.min(span, reach)) };
       } else {
         const found = locate(point);
         if (!found) return;
@@ -863,7 +1092,7 @@
         const q = { x: a.x + dx * f, y: a.y + dy * f }, distance = Math.hypot(point.x - q.x, point.y - q.y);
         if (!best || distance < best.distance) best = { d: along[i] + f * Math.sqrt(len2), distance };
       }
-      return best?.d;
+      return best;
     }
     overlay.addEventListener('pointerdown', event => {
       const handle = event.target.closest('button[data-part]');
@@ -901,7 +1130,8 @@
         const dir = { ArrowUp: -1, ArrowDown: 1 }[event.key];
         if (!dir) return;
         event.preventDefault(); event.stopPropagation();
-        m.repeat = { ...m.repeat, length: Math.max(0, Math.min(max - (m.back ?? 0), (m.repeat?.length ?? 0) + dir * step)) };
+        const reach = (track.length - chainOf(sheet, track, placed.lane).at(-1).start) / ppf(sheet) - placed.length - (m.back ?? 0);
+        m.repeat = { ...m.repeat, length: Math.max(0, Math.min(reach, (m.repeat?.length ?? 0) + dir * step)) };
       } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
         event.preventDefault(); event.stopPropagation();
         m.back = Math.max(0, Math.min(max, (m.back ?? 0) + (event.key === 'ArrowUp' ? -step : step)));
@@ -974,7 +1204,7 @@
           continue;
         }
         const attrs = { d: part.rings.map(r => `M${r.map(([x, y]) => `${x.toFixed(3)} ${(top - y).toFixed(3)}`).join('L')}Z`).join(''), fill: part.fill, 'fill-rule': part.rule };
-        if (part.stroke) Object.assign(attrs, { stroke: part.strokeColor ?? '#000000', 'stroke-width': part.stroke, 'stroke-linejoin': 'round' });
+        if (part.stroke) Object.assign(attrs, { stroke: part.strokeColor ?? '#000000', 'stroke-width': part.stroke, 'stroke-linejoin': part.join ?? 'round', ...(part.join === 'miter' ? { 'stroke-miterlimit': MITER_LIMIT } : {}) });
         svg('path', attrs, root);
       }
       const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(root));
@@ -1027,7 +1257,7 @@
         select(null);
         draft.type = item.id;
         updatePanel();
-        tell('Click where the colored pavement starts on a lane, then where it ends.');
+        if (!app.surfaces?.restyle?.(item)) tell('Drag along a lane from where the colored pavement starts to where it ends. Click one to move its ends.');
         picker.close();
         return;
       }
@@ -1195,14 +1425,19 @@
     get('markingFishhook').addEventListener('change', event => edit(m => { if (event.target.checked) m.fishhook = true; else delete m.fishhook; }));
     get('markingAllLanes').addEventListener('change', event => edit(m => { if (event.target.checked) m.all = true; else delete m.all; }));
     get('markingContrast').addEventListener('change', event => edit(m => {
-      const style = get('markingContrastStyle').value;
+      const style = get('markingContrastAlt').checked ? 'alternative' : get('markingContrastStyle').value;
       if (m === draft) m.contrast = event.target.checked;
       else if (event.target.checked) m.contrast = style; else delete m.contrast;
     }));
     get('markingContrastStyle').addEventListener('change', event => edit(m => {
       if (m === draft) m.contrastStyle = event.target.value;
-      else if (m.contrast) m.contrast = event.target.value;
+      else if (m.contrast && m.contrast !== 'alternative') m.contrast = event.target.value;
     }));
+    get('markingContrastAlt').addEventListener('change', event => edit(m => {
+      if (m === draft) m.contrastAlternative = event.target.checked;
+      else if (m.contrast) m.contrast = event.target.checked ? 'alternative' : get('markingContrastStyle').value;
+    }));
+    pair('markingContrastWidth', (m, v) => { m.contrastWidth = v; }, () => model().contrastWidth ?? contrastDefault(model()));
 
     function updatePanel() {
       const sheet = sheets.selected, m = model(), item = C.find(m.type), kind = item?.kind;
@@ -1213,7 +1448,7 @@
       get('markingName').textContent = editing ? `Selected: ${name}` : name;
       const preview = { ...m };
       if (kind === 'word' && !C.textLines(m.text).length) preview.text = 'ONLY';
-      if (draft === m && m.contrast) preview.contrast = m.contrastStyle;
+      if (draft === m && m.contrast) preview.contrast = draftContrast();
       get('markingPreview').src = thumbnail({ ...preview, id: undefined, on: undefined, back: undefined, repeat: undefined });
       const set = (id, value) => { if (document.activeElement !== get(id)) get(id).value = value; };
       get('customImageFields').hidden = kind !== 'image';
@@ -1290,12 +1525,22 @@
       get('markingFishhook').checked = Boolean(m.fishhook);
       set('markingSpeed', m.speed ?? 'fast');
       get('markingLineFields').hidden = kind === 'crosswalk' || kind === 'surface';
+      const instructions = get('markingInstructions');
+      if (instructions) instructions.textContent = kind === 'surface'
+        ? 'Drag along a lane from where it starts to where it ends; it carries on across road nodes and through intersections. Hold Shift for all lanes in that direction. Click one to drag its ends.'
+        : 'Hover over a lane to preview, then click to add. Hold Shift for all lanes in that direction. Drag a marking to move it.';
       get('markingAllLanes').checked = Boolean(m.all);
       const contrast = m === draft ? m.contrast : Boolean(m.contrast);
       get('markingContrast').checked = contrast;
       const fixed = ['stopLine', 'yieldLine'].includes(m.type) || kind === 'crosswalk';
-      get('markingContrastStyleRow').hidden = !contrast || fixed;
-      set('markingContrastStyle', m === draft ? m.contrastStyle : (m.contrast || draft.contrastStyle));
+      const alternative = m === draft ? draft.contrastAlternative : m.contrast === 'alternative';
+      get('markingContrastStyleRow').hidden = !contrast || fixed || alternative;
+      set('markingContrastStyle', m === draft || alternative || !m.contrast ? draft.contrastStyle : m.contrast === true ? 'border' : m.contrast);
+      get('markingContrastAltRow').hidden = get('markingContrastAltHint').hidden = !contrast;
+      get('markingContrastAlt').checked = alternative;
+      get('markingContrastWidthRow').hidden = !contrast;
+      const contrastWidth = m.contrastWidth ?? contrastDefault(m);
+      set('markingContrastWidth', contrastWidth); set('markingContrastWidthValue', contrastWidth);
       get('markingRepeatFields').hidden = !item?.repeat;
       const spacing = m === draft ? draft.spacing : m.repeat?.spacing ?? item?.repeat ?? draft.spacing;
       set('markingSpacing', spacing); set('markingSpacingValue', spacing);
@@ -1377,6 +1622,128 @@
       const found = locate(point);
       return found && { on: laneRef(found.track, found.lane), back: (found.track.length - found.d) / ppf(sheets.selected) };
     };
+    // Colored pavement (js/surfaces.js) on any lane track: road lanes,
+    // intersection approach lanes and movement paths. `from`/`to` are
+    // fractions of the track's length (a road's centerline).
+    const surfaceTracks = sheet => collect(sheet, app.roadEditor.solve(sheet));
+    function surfaceLane(sheet, on) {
+      const track = on && surfaceTracks(sheet).get(trackKey(on)), lane = track && laneIndex(track, on);
+      return track && lane >= 0 && lane < track.count ? { track, lane } : null;
+    }
+    // The lane under a point, as { on, f }.
+    function surfaceAnchor(sheet, point) {
+      const all = surfaceTracks(sheet);
+      let best = null;
+      for (const track of all.values()) {
+        const bounds = track.pickBounds;
+        if (bounds && (point.x < bounds.minX || point.x > bounds.maxX || point.y < bounds.minY || point.y > bounds.maxY)) continue;
+        const near = nearestAlong(track, point);
+        if (!near) continue;
+        const p = at(track, near.d), side = (point.x - p.x) * p.n.x + (point.y - p.y) * p.n.y;
+        if (Math.abs((point.x - p.x) * p.t.x + (point.y - p.y) * p.t.y) > 1) continue;
+        const lane = p.edges.findIndex(([l, r]) => side >= l && side <= r);
+        if (lane < 0) continue;
+        const distance = Math.abs(side - (p.edges[lane][0] + p.edges[lane][1]) / 2);
+        // A road or approach lane wins over a movement path overlapping it.
+        if (!best || (best.track.movement && !track.movement) || (Boolean(best.track.movement) === Boolean(track.movement) && distance < best.distance)) best = { track, lane, d: near.d, distance };
+      }
+      return best && { on: laneRef(best.track, best.lane), f: Math.max(0, Math.min(1, best.d / (best.track.length || 1))) };
+    }
+    // A lane stretch's outline (fractions), sheet pixels.
+    function surfaceStrip(sheet, on, from, to) {
+      const found = surfaceLane(sheet, on);
+      if (!found) return [];
+      const { track, lane } = found, a = from * track.length, b = to * track.length;
+      const left = [], right = [];
+      for (const d of [a, ...track.along.filter(d => d > a && d < b), b]) {
+        const p = at(track, d), [l, r] = p.edges[lane];
+        left.push({ x: p.x + p.n.x * l, y: p.y + p.n.y * l });
+        right.push({ x: p.x + p.n.x * r, y: p.y + p.n.y * r });
+      }
+      return [...left, ...right.reverse()];
+    }
+    // A lane's center at a fraction along it.
+    function surfacePoint(sheet, on, f) {
+      const found = surfaceLane(sheet, on);
+      return found ? laneCenter(at(found.track, f * found.track.length), found.lane) : null;
+    }
+    // The lanes from `start` to `end` ({ on, f }) in travel order, as
+    // [{ on, from, to }]: road lanes joined lane to lane (explicit links, or a
+    // lane starting where this one ends, centers within CHAIN_FEET, heading
+    // the same way), into an intersection's incoming approach lane at its
+    // mouth, along a movement from that lane (from beside the approach
+    // lane's end, since a movement runs mouth to mouth), into the outgoing
+    // approach lane, and out onto the road leaving its mouth. Tried both ways.
+    function surfaceRoute(sheet, start, end) {
+      const all = surfaceTracks(sheet), limit = CHAIN_FEET * ppf(sheet);
+      const node = on => { const found = surfaceLane(sheet, on); return found && { ...found, key: `${found.track.key}:${found.lane}` }; };
+      const clamp = (track, d) => Math.max(0, Math.min(track.length, d ?? track.length));
+      function next({ track, lane }) {
+        const out = [], item = track.on.intersection != null ? sheet.intersections?.find(i => i.id === track.on.intersection) : null;
+        const step = (t, j, leave, enter) => { if (t && j >= 0 && j < t.count) out.push({ track: t, lane: j, key: `${t.key}:${j}`, leave, enter }); };
+        if (track.movement) {
+          const m = item?.movements?.find(x => x.id === track.on.movement), t = m && all.get(`i:${item.id}:${m.to}:out`), j = t ? t.lanes.indexOf(m.output) : -1;
+          if (t && j >= 0) step(t, j, clamp(track, nearestAlong(track, laneCenter(at(t, 0), j))?.d), 0);
+          return out;
+        }
+        if (item && track.on.incoming === true) {
+          const id = track.lanes[lane], c = laneCenter(at(track, track.length), lane);
+          for (const m of item.movements ?? []) {
+            if (m.from !== track.on.approach || m.input !== id) continue;
+            const t = all.get(`i:${item.id}:m:${m.id}`);
+            if (t) step(t, 0, track.length, clamp(t, nearestAlong(t, c)?.d ?? 0));
+          }
+          return out;
+        }
+        if (track.on.road != null) {
+          const road = sheet.roads.find(r => r.id === track.on.road), joint = road && sheet.joints.find(j => j.id === road.ends[1].joint);
+          for (const l of joint?.links ?? []) {
+            if (l.pair || l.beside || typeof l.ai !== 'number' || typeof l.bi !== 'number') continue;
+            const other = l.a === road.id && l.ai === lane ? [l.b, l.bi] : l.b === road.id && l.bi === lane ? [l.a, l.ai] : null;
+            const to = other && sheet.roads.find(r => r.id === other[0]);
+            if (to && to.ends[0].joint === joint.id) step(all.get(`r:${to.id}`), other[1], track.length, 0);
+          }
+        }
+        const endAt = at(track, track.length), c = laneCenter(endAt, lane);
+        for (const t of all.values()) {
+          if (t === track || t.movement || t.circulatory) continue;
+          const s = at(t, 0);
+          if (s.t.x * endAt.t.x + s.t.y * endAt.t.y < 0.9) continue;
+          s.edges.forEach((_, j) => { const q = laneCenter(s, j); if (Math.hypot(q.x - c.x, q.y - c.y) <= limit) step(t, j, track.length, 0); });
+        }
+        return out;
+      }
+      function forward(a, b) {
+        const first = node(a.on), last = node(b.on);
+        if (!first || !last) return null;
+        const queue = [{ ...first, d: a.f * first.track.length, path: [] }], seen = new Set();
+        while (queue.length && seen.size < 512) {
+          const current = queue.shift();
+          if (current.key === last.key) {
+            const to = b.f * last.track.length;
+            if (to >= current.d - 1e-6) return [...current.path, { track: current.track, lane: current.lane, a: current.d, b: to }];
+            if (!current.path.length) { /* start beyond the end on one lane: keep looking for a loop */ }
+          }
+          if (seen.has(current.key)) continue;
+          seen.add(current.key);
+          for (const s of next(current)) if (s.leave >= current.d - 1e-6 && !seen.has(s.key))
+            queue.push({ track: s.track, lane: s.lane, key: s.key, d: s.enter, path: [...current.path, { track: current.track, lane: current.lane, a: current.d, b: s.leave }] });
+        }
+        return null;
+      }
+      const route = forward(start, end) ?? forward(end, start);
+      return route?.map(s => ({ on: laneRef(s.track, s.lane), from: s.a / (s.track.length || 1), to: s.b / (s.track.length || 1), track: s.track, lane: s.lane })) ?? null;
+    }
+    // Where a point falls along a lane, as a fraction.
+    function surfaceProject(sheet, on, point) {
+      const found = surfaceLane(sheet, on), near = found && point && nearestAlong(found.track, point);
+      return near ? Math.max(0, Math.min(1, near.d / (found.track.length || 1))) : null;
+    }
+    // A colored pavement piece's length in feet.
+    function surfaceFeet(sheet, surface) {
+      const found = surfaceLane(sheet, surface.on);
+      return found ? (surface.to - surface.from) * found.track.length / ppf(sheet) : 0;
+    }
     // Use the actual painted geometry (including transforms), not the pick box
     // or an intersection mouth. Hidden display levels still retain controls.
     function simulatorControls(sheet, {signalStops=false}={}) {
@@ -1449,7 +1816,7 @@
       return result;
     }
     const outlines = id => drawn.get(id)?.copies.map(copy => copy.hit) ?? [];
-    app.markings = { simulatorControls, selectedItem:()=>!panel.hidden && tab==='lateral' && current()?{kind:'markings',id:selected}:null, diagnostics: () => structuredClone({selected,tab,draft,crosswalkStart}), draw, updateDrawing, crosswalkCuts, crosswalkEnds, refreshOverlay, capture, rehome, openPicker, focusAt, hitAt, anchorAt, outlines, showTab, draftType: () => draft.type, tab: () => tab };
+    app.markings = { surfaceTracks, surfaceLane, surfaceAnchor, surfaceStrip, surfacePoint, surfaceRoute, surfaceFeet, surfaceProject, setDraftType: type => { select(null); draft.type = type; updatePanel(); }, simulatorControls, selectedItem:()=>!panel.hidden && tab==='lateral' && current()?{kind:'markings',id:selected}:null, diagnostics: () => structuredClone({selected,tab,draft,crosswalkStart}), draw, updateDrawing, crosswalkCuts, crosswalkEnds, refreshOverlay, capture, rehome, openPicker, focusAt, hitAt, anchorAt, outlines, showTab, draftType: () => draft.type, tab: () => tab };
     showTab('lateral');
     updatePanel();
     app.roadEditor.render();

@@ -13,7 +13,7 @@
   const TITLE_SLANT = 0.21;            // about 12°, like slanted plan-sheet lettering
   const asphalt = () => window.StripeMaker.settings.pavementColor();
   const BAND_EDGE = 0.6;               // pavement outline width, sheet pixels
-  const roadStyles = () => `.roadBand{fill:${asphalt()};stroke:${asphalt()};stroke-width:${BAND_EDGE}px}
+  const roadStyles = () => `.roadBand{fill:${asphalt()};stroke:${asphalt()};stroke-width:${BAND_EDGE}px}.concreteBand{stroke-width:${BAND_EDGE}px}
     .roadMarking{fill:none}.roadOutline,.preview{display:none}`;
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -304,7 +304,7 @@
         const ops = [pathOps(node.getAttribute("d"))];
         if (stroke) {
           // Miter joins with SVG's miter limit, or round joins (contrast borders).
-          ops.unshift(`${rgb(stroke)} RG ${n(+(node.getAttribute("stroke-width") ?? BAND_EDGE))} w ${node.getAttribute("stroke-linejoin") === "round" ? "1 j" : "0 j 4 M"}`);
+          ops.unshift(`${rgb(stroke)} RG ${n(+(node.getAttribute("stroke-width") ?? BAND_EDGE))} w ${node.getAttribute("stroke-linejoin") === "round" ? "1 j" : `0 j ${n(+(node.getAttribute("stroke-miterlimit") ?? 4))} M`}`);
           const dash = node.getAttribute("stroke-dasharray");
           ops.unshift(dash ? `[${dash.split(/[\s,]+/).map(v => n(+v)).join(" ")}] ${n(+(node.getAttribute("stroke-dashoffset") ?? 0))} d` : "[] 0 d");
         }

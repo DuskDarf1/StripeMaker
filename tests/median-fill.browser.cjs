@@ -71,6 +71,28 @@ const P=require(process.env.PLAYWRIGHT_MODULE||'playwright'),choose=require('./s
     assert(anchors(q.on).some(a=>anchors(match.on).includes(a)),'anchored like the hand-drawn corner');
    }
   }
-  assert.deepEqual(errors,[]);console.log('PASS median paint bucket: automatic fill or corners, preview, anchored fill, undo/redo, dead ends and intersection mouths');
+  // A divided road on a 90° curve: each side's points along one road edge
+  // reduce to its two ends, and the outline still follows the curved edges.
+  const R=300*6,d=40*6,c0=20000;
+  await page.evaluate(({R,d,c0})=>{const A=StripeMaker,s=A.sheets.selected;
+   s.medians=[];s.intersections=[];
+   const E={x:1,y:0},S={x:0,y:1};
+   s.joints=[{id:1,x:c0,y:c0,dir:E,root:1,links:[]},{id:2,x:c0+R,y:c0+R,dir:S,root:1,links:[]},{id:3,x:c0,y:c0+d,dir:E,root:2,links:[]},{id:4,x:c0+R-d,y:c0+R,dir:S,root:2,links:[]}];
+   s.roads=[{id:1,lanes:1,laneWidth:12,arcAngle:90,ends:[{joint:1,sign:1,length:null},{joint:2,sign:1,length:null}]},{id:2,lanes:1,laneWidth:12,arcAngle:90,ends:[{joint:3,sign:1,length:null},{joint:4,sign:1,length:null}]}];
+   const m={x:c0+(R-d/2)*Math.SQRT1_2,y:c0+R-(R-d/2)*Math.SQRT1_2};
+   s.view={scale:.25,x:700-m.x*.25,y:500-m.y*.25};A.sheets.zoomBy(1);A.roadEditor.render();A.history.rebase();},{R,d,c0});
+  if(await page.locator('#addMedian').getAttribute('aria-pressed')!=='true')await page.locator('#addMedian').evaluate(b=>b.click());
+  at=await screen({x:c0+(R-d/2)*Math.SQRT1_2,y:c0+R-(R-d/2)*Math.SQRT1_2});await page.mouse.move(at.x,at.y);await page.waitForTimeout(150);await page.mouse.click(at.x,at.y);
+  const curved=await page.evaluate(({R,c0})=>{const A=StripeMaker,s=A.sheets.selected,m=s.medians.at(-1);if(!m)return null;
+   const outline=A.roadEditor.medianOutline?A.roadEditor.medianOutline(s,m):null;
+   const runs=m.points.map(p=>p.on&&!p.on.crossing?`${p.on.road}:${p.on.side}`:null);
+   return {points:m.points.length,runs,outline:outline?.map(p=>Math.hypot(p.x-c0,p.y-(c0+R))) ?? null};},{R,c0});
+  assert(curved,`fills the curved median: ${await page.locator('#elementsHint').textContent()}`);
+  for(let i=0;i<curved.runs.length;i++){const k=curved.runs[i],n=curved.runs.length;
+   assert(!(k&&k===curved.runs[(i+n-1)%n]&&k===curved.runs[(i+1)%n]),`no interior points along one edge (${curved.runs.join(', ')})`);}
+  assert(curved.points<=8,`curved fill uses few points (${curved.points})`);
+  if(curved.outline){const inner=R-d+(6+8/12)*6,outer=R-(6+8/12)*6;
+   assert(curved.outline.every(r=>r>inner-3&&r<outer+3),'outline follows both curved edges');}
+  assert.deepEqual(errors,[]);console.log('PASS median paint bucket: automatic fill or corners, preview, anchored fill, undo/redo, dead ends and intersection mouths, curved fill with edge-following points');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -23,7 +23,29 @@
     let groups = [], choiceValues = {}, choiceSize = 100, fieldsFor = null;
     let catalog = [], loading, selected = null, selectedSheet = null, choice = null;
     let choiceText=null, choiceImage=null, choicePanels=[], choiceRotation=0, choicePanelScale=100, partIndex=0, appendPanel=false, pasteRequest=0, candidate=null, assemblyDrag=null, suppressAssemblyClick=false;
-    let placement = null, dragging = null, choosingFor = null;
+    let placement = null, dragging = null, choosingFor = null, arrowIndex = 0, addingArrow = null, arrowCursor = null;
+    // Arrows: the first is postX/postY/arrowRotation (as saved before multiple
+    // arrows); more are sign.arrows: [{ x, y, rotation? }], all from one face.
+    const arrowsOf = sign => [{x:sign.postX,y:sign.postY,rotation:sign.arrowRotation},...(sign.arrows??[]).map(a=>({x:a.x,y:a.y,rotation:a.rotation}))];
+    const heading = (sign,arrow) => arrow.rotation??Math.atan2(arrow.y-sign.y,arrow.x-sign.x)*180/Math.PI;
+    function setArrow(sign,i,patch){
+      const target=i===0?null:sign.arrows?.[i-1];if(i!==0&&!target)return;
+      const keys=i===0?{x:'postX',y:'postY',rotation:'arrowRotation'}:{x:'x',y:'y',rotation:'rotation'},owner=target??sign;
+      for(const [key,value] of Object.entries(patch)){if(value==null)delete owner[keys[key]];else owner[keys[key]]=value;}
+    }
+    function removeArrow(sign,i){
+      if(arrowsOf(sign).length<2)return false;
+      if(i===0){const first=sign.arrows.shift();sign.postX=first.x;sign.postY=first.y;if(first.rotation==null)delete sign.arrowRotation;else sign.arrowRotation=first.rotation;}
+      else sign.arrows.splice(i-1,1);
+      if(!sign.arrows.length)delete sign.arrows;
+      return true;
+    }
+    // Placement order (Settings › Place sign face first), read when placing starts.
+    const startPlacement = () => ({faceFirst:app.settings?.get('signFaceFirst')===true});
+    const placeMessage = (kind='sign') => app.settings?.get('signFaceFirst')===true
+      ? `Click where to show the ${kind==='text'?'lettering':'sign face'}, then the arrow tip location.`
+      : `Click the ${kind==='text'?'text ':''}arrow tip location, then where to show the ${kind==='text'?'lettering':'sign face'}.`;
+    function stopAddingArrow(message){if(!addingArrow)return;addingArrow=null;refreshOverlay();updatePanel();if(message)tell(message);}
     const current = () => sheets.selected?.signs?.find(s => s.id === selected);
     const part = () => current() ? L.parts(current())[partIndex] ?? current() : null;
     const entryFor = sign => typeof sign?.text==='string' ? {id:'text',code:'Text',name:sign.text,box:[app.engineeringText.layout(sign.text).width,app.engineeringText.layout(sign.text).height]} : sign?.image ? { id:'image', code:'Image', name:sign.image.name??'Pasted image', box:[sign.image.width,sign.image.height], src:sign.image.src } : designs.get(sign?.design);
@@ -142,11 +164,16 @@
       const root=current(),sign=part(),entry=entryFor(sign??draft()),textMode=typeof (sign??draft()).text==='string';
       get('textElementFields').hidden=!textMode;get('signCatalogHelp').hidden=textMode;get('signDetailsHome').hidden=textMode;get('openAssemblyEditor').disabled=!root||textMode;get('addText').disabled=!sheets.selected;
       if(textMode&&document.activeElement!==get('signText'))get('signText').value=(sign??draft()).text;
-      for(const suffix of ['', 'Value']){const input=get('signArrowRotation'+suffix);input.disabled=!root;if(document.activeElement!==input)input.value=root?((root.arrowRotation??Math.atan2(root.postY-root.y,root.postX-root.x)*180/Math.PI)+360)%360:0;}
+      const arrows=root?arrowsOf(root):[];arrowIndex=Math.min(arrowIndex,Math.max(0,arrows.length-1));
+      for(const suffix of ['', 'Value']){const input=get('signArrowRotation'+suffix);input.disabled=!root;if(document.activeElement!==input)input.value=root?Math.round((heading(root,arrows[arrowIndex])%360+360)%360*100)/100:0;}
+      get('signArrowLabel').textContent=arrows.length>1?`Arrow ${arrowIndex+1} of ${arrows.length} rotation (°)`:'Arrowhead rotation (°)';
+      get('addSignArrow').disabled=!root;get('addSignArrow').setAttribute('aria-pressed',String(Boolean(root&&addingArrow===root.id)));
+      get('removeSignArrow').disabled=arrows.length<2;
       updateLegendFields(entry,sign);
       get('addSign').disabled=!sheets.selected || !entry || invalidFields.size>0;
       get('addSign').setAttribute('aria-pressed',String(Boolean(placement)));
       get('deleteSign').disabled=!sign;get('openAssemblyEditor').disabled=!root||textMode;
+      for(const id of ['copySignImage','copyAssemblyImage'])get(id).disabled=!entry||invalidFields.size>0;
       get('signSize').disabled=!entry;
       if(document.activeElement!==get('signSize'))get('signSize').value=root?.size??choiceSize;
       get('signName').textContent=entry?label(entry):'Choose a sign to begin.';
@@ -190,30 +217,33 @@
       return {width:base*((entry?.box[0]??100)+widen)/(entry?.box[0]??100),height:base*(entry?.box[1]??100)/(entry?.box[0]??100)};
     }
     const dimensions = sign => L.layout(sign,measure);
-    function drawOne(sign, parent, preview = false) {
+    function drawOne(sign, parent, preview = false, leadersOnly = false) {
       if (!entryFor(sign)) return;
       const group=svg('g',{class:preview?'preview':'signCallout','data-sign':sign.id??'preview'},parent);
       const {width,height,items}=dimensions(sign),angle=app.traffic.angle(sign.rotation);
-      const dx=sign.postX-sign.x,dy=sign.postY-sign.y,distance=Math.hypot(dx,dy);
-      if(distance>0){
-        const u={x:dx/distance,y:dy/distance},v={x:-u.y,y:u.x},local=L.rotate(u.x,u.y,-angle);
+      // One leader per arrow, all from the face's center. Every casing goes
+      // under every black line so a second arrow never cuts across the first.
+      const leaders=[];
+      for(const arrow of arrowsOf(sign)){
+        const dx=arrow.x-sign.x,dy=arrow.y-sign.y,distance=Math.hypot(dx,dy);
+        if(!(distance>0))continue;
+        const u={x:dx/distance,y:dy/distance},local=L.rotate(u.x,u.y,-angle);
         const start=Math.min(width/2/Math.max(Math.abs(local.x),1e-6),height/2/Math.max(Math.abs(local.y),1e-6));
-        if(distance>start){
-          // Every leader on a sheet has the same weight, whatever its sign's size,
-          // and the line stops inside the arrowhead so it never shows past the tip.
-          // Thickness: a fixed share of the sheet, scaled by the Settings percentage.
-          const sheet=sheets.selected,weight=(app.settings?.get('signArrowWeight')??100)/100;
-          const stroke=(sheet?Math.hypot(sheet.width,sheet.height)/900:Math.max(.5,width/55))*weight;
-          const a=Math.min(stroke*7,(distance-start)*.6);
-          const headU=sign.arrowRotation==null?u:L.rotate(1,0,sign.arrowRotation),headV={x:-headU.y,y:headU.x};
-          const base={x:sign.postX-headU.x*a*.8,y:sign.postY-headU.y*a*.8};
-          const d=`M${sign.x} ${sign.y} L${base.x} ${base.y}`;
-          svg('path',{d,fill:'none',stroke:'#ffffff','stroke-width':stroke*2.5},group);
-          svg('path',{d,fill:'none',stroke:'#000000','stroke-width':stroke},group);
-          svg('path',{d:`M${sign.postX} ${sign.postY} L${sign.postX-headU.x*a+headV.x*a*.45} ${sign.postY-headU.y*a+headV.y*a*.45} L${sign.postX-headU.x*a-headV.x*a*.45} ${sign.postY-headU.y*a-headV.y*a*.45} Z`,fill:'#000000',stroke:'#ffffff','stroke-width':stroke*.75,'stroke-linejoin':'round'},group);
-
-        }
+        if(distance<=start)continue;
+        // Every leader on a sheet has the same weight, whatever its sign's size,
+        // and the line stops inside the arrowhead so it never shows past the tip.
+        // Thickness: a fixed share of the sheet, scaled by the Settings percentage.
+        const sheet=sheets.selected,weight=(app.settings?.get('signArrowWeight')??100)/100;
+        const stroke=(sheet?Math.hypot(sheet.width,sheet.height)/900:Math.max(.5,width/55))*weight;
+        const a=Math.min(stroke*7,(distance-start)*.6);
+        const headU=arrow.rotation==null?u:L.rotate(1,0,arrow.rotation),headV={x:-headU.y,y:headU.x};
+        const base={x:arrow.x-headU.x*a*.8,y:arrow.y-headU.y*a*.8};
+        leaders.push({stroke,d:`M${sign.x} ${sign.y} L${base.x} ${base.y}`,head:`M${arrow.x} ${arrow.y} L${arrow.x-headU.x*a+headV.x*a*.45} ${arrow.y-headU.y*a+headV.y*a*.45} L${arrow.x-headU.x*a-headV.x*a*.45} ${arrow.y-headU.y*a-headV.y*a*.45} Z`});
       }
+      for(const {d,stroke} of leaders)svg('path',{d,fill:'none',stroke:'#ffffff','stroke-width':stroke*2.5},group);
+      for(const {d,stroke} of leaders)svg('path',{d,fill:'none',stroke:'#000000','stroke-width':stroke},group);
+      for(const {head,stroke} of leaders)svg('path',{d:head,fill:'#000000',stroke:'#ffffff','stroke-width':stroke*.75,'stroke-linejoin':'round'},group);
+      if(leadersOnly)return group;
       for(const item of items){
         const part=item.part,entry=entryFor(part);if(!entry)continue;
         const left=item.x-item.width/2,top=item.y-item.height/2;
@@ -277,15 +307,15 @@
       });
       return true;
     }
-    function focusHandle(id, part) { overlay.querySelector(`[data-sign="${id}"][data-part="${part}"]`)?.focus({ preventScroll:true }); }
+    function focusHandle(id, part, arrow=0) { overlay.querySelector(`[data-sign="${id}"][data-part="${part}"]${part==='face'?'':`[data-arrow="${arrow}"]`}`)?.focus({ preventScroll:true }); }
     function refreshOverlay() {
       cancelAnimationFrame(previewFrame);previewFrame=0;
       if (dragging) return; // Keep the capturing element alive throughout a drag.
-      overlay.replaceChildren(); overlay.classList.toggle('drawing', Boolean(placement));
+      overlay.replaceChildren(); overlay.classList.toggle('drawing', Boolean(placement||addingArrow));
       const sheet = sheets.selected; if (!sheet) return;
       for (const sign of sheet.signs ?? []) {
         const entry = entryFor(sign); if (!entry) continue;
-        const { width, height } = dimensions(sign), face = sheets.toScreen(sign), post = sheets.toScreen({x:sign.postX,y:sign.postY});
+        const { width, height } = dimensions(sign), face = sheets.toScreen(sign);
         const button = document.createElement('button'); button.type = 'button';
         button.className = `signHit${active() && sign.id === selected ? ' selected' : ''}`;
         button.dataset.sign = sign.id; button.dataset.part = 'face';
@@ -293,19 +323,40 @@
         button.title = label(entry);
         Object.assign(button.style, {transform:`rotate(${app.traffic.angle(sign.rotation)}deg)`,left:`${face.x-width*sheet.view.scale/2}px`,top:`${face.y-height*sheet.view.scale/2}px`,width:`${width*sheet.view.scale}px`,height:`${height*sheet.view.scale}px`});
         overlay.append(button);
+        // Every arrow tip takes a press, like the face: it selects the sign
+        // and drags that tip. The selected sign's tips show a handle.
+        if (!(active() && selected === sign.id)) {
+          arrowsOf(sign).forEach((arrow,i)=>{
+            const post=sheets.toScreen(arrow),hit=document.createElement('button');hit.type='button';hit.className='signTip';hit.tabIndex=-1;
+            hit.dataset.sign=sign.id;hit.dataset.part='post';hit.dataset.arrow=i;hit.setAttribute('aria-label',`${label(entry)} arrow tip. Drag to move it.`);
+            Object.assign(hit.style,{left:`${post.x}px`,top:`${post.y}px`});overlay.append(hit);
+          });
+        }
         if (active() && selected === sign.id) {
-          const handle = document.createElement('button'); handle.type='button';handle.className='signPost';
-          handle.dataset.sign=sign.id;handle.dataset.part='post';handle.setAttribute('aria-label',`${entry.code} arrow tip location`);
-          Object.assign(handle.style,{left:`${post.x}px`,top:`${post.y}px`});overlay.append(handle);
-          const turn=document.createElement('button');turn.type='button';turn.className='markingHandle signArrowRotate';turn.dataset.sign=sign.id;turn.dataset.part='arrowRotate';turn.setAttribute('aria-label','Rotate arrowhead. Drag or use Left and Right arrow keys.');turn.innerHTML='<span class="material-symbols-outlined" aria-hidden="true">rotate_right</span>';
-          const offset=L.rotate(0,-32,sign.arrowRotation??Math.atan2(sign.postY-sign.y,sign.postX-sign.x)*180/Math.PI);Object.assign(turn.style,{left:`${post.x+offset.x}px`,top:`${post.y+offset.y}px`});overlay.append(turn);
+          const arrows=arrowsOf(sign),many=arrows.length>1;
+          arrows.forEach((arrow,i)=>{
+            const post=sheets.toScreen(arrow),name=many?`arrow ${i+1} of ${arrows.length}`:'arrow';
+            const handle = document.createElement('button'); handle.type='button';handle.className=`signPost${many&&i===arrowIndex?' selected':''}`;
+            handle.dataset.sign=sign.id;handle.dataset.part='post';handle.dataset.arrow=i;handle.setAttribute('aria-label',`${entry.code} ${name} tip location${many?'. Delete removes this arrow.':''}`);
+            Object.assign(handle.style,{left:`${post.x}px`,top:`${post.y}px`});overlay.append(handle);
+            const turn=document.createElement('button');turn.type='button';turn.className='markingHandle signArrowRotate';turn.dataset.sign=sign.id;turn.dataset.part='arrowRotate';turn.dataset.arrow=i;turn.setAttribute('aria-label',`Rotate ${many?name+' head':'arrowhead'}. Drag or use Left and Right arrow keys.`);turn.innerHTML='<span class="material-symbols-outlined" aria-hidden="true">rotate_right</span>';
+            const offset=L.rotate(0,-32,heading(sign,arrow));Object.assign(turn.style,{left:`${post.x+offset.x}px`,top:`${post.y+offset.y}px`});overlay.append(turn);
+          });
         }
       }
-      if (placement?.post && placement.cursor) {
+      if (placement?.first && placement.cursor) {
         const screenSVG = svg('svg', {}, overlay);
-        const s = { ...draft(), x:placement.cursor.x,y:placement.cursor.y,postX:placement.post.x,postY:placement.post.y,width:(choiceText!=null?app.engineeringText.layout(choiceText).width/app.engineeringGlyphs.units*24:80)/sheet.view.scale,size:choiceSize,values:choiceValues };
+        const face=placement.faceFirst?placement.first:placement.cursor,tip=placement.faceFirst?placement.cursor:placement.first;
+        const s = { ...draft(), x:face.x,y:face.y,postX:tip.x,postY:tip.y,width:(choiceText!=null?app.engineeringText.layout(choiceText).width/app.engineeringGlyphs.units*24:80)/sheet.view.scale,size:choiceSize,values:choiceValues };
         const preview = svg('g',{transform:`translate(${sheet.view.x} ${sheet.view.y}) scale(${sheet.view.scale})`},screenSVG);
         drawOne(s,preview,true);
+      }
+      const adding=addingArrow&&addingArrow===selected&&current();
+      if (adding && arrowCursor) {
+        const screenSVG = svg('svg', {}, overlay);
+        const s = { ...adding, postX:arrowCursor.x, postY:arrowCursor.y };delete s.arrows;delete s.arrowRotation;
+        const preview = svg('g',{transform:`translate(${sheet.view.x} ${sheet.view.y}) scale(${sheet.view.scale})`},screenSVG);
+        drawOne(s,preview,true,true);
       }
     }
     const favorites=app.pickerFavorites('signs');
@@ -370,19 +421,26 @@
     picker.addEventListener('close',() => {const cell=choosingFor?.cell;choosingFor=null;appendPanel=false;(cell?get('assemblyGrid').querySelector(`[data-assembly-index="${partIndex}"]`):get('chooseSign'))?.focus({preventScroll:true});});
     get('addSign').addEventListener('click',async () => {
       if (placement) {placement=null;refreshOverlay();updatePanel();tell('Placement canceled.');return;}
+      addingArrow=null;
       const sheet=sheets.selected, model=current()??draft(),design=model.design;if (!sheet || (!design&&!model.image&&typeof model.text!=='string'))return;
       try {await loadParts(model);} catch(error) {tell(error.message);return;}
       if (sheets.selected !== sheet || !active())return;
-      choiceText=model.text??null;choice=design;choiceImage=model.image??null;choicePanels=structuredClone(model.panels??[]);choiceValues=structuredClone(model.values??{});choiceSize=model.size??choiceSize;choicePanelScale=model.scale??100;choiceRotation=model.rotation??0;selected=null;partIndex=0;placement={};refreshOverlay();updatePanel();tell('Click the arrow tip location.');
+      choiceText=model.text??null;choice=design;choiceImage=model.image??null;choicePanels=structuredClone(model.panels??[]);choiceValues=structuredClone(model.values??{});choiceSize=model.size??choiceSize;choicePanelScale=model.scale??100;choiceRotation=model.rotation??0;selected=null;partIndex=0;addingArrow=null;placement=startPlacement();refreshOverlay();updatePanel();tell(placeMessage());
     });
     function remove() {
       if (!current())return;
       sheets.selected.signs=sheets.selected.signs.filter(s=>s.id!==selected);selected=null;changed();tell('Sign deleted.');
     }
     get('deleteSign').addEventListener('click',remove);
-    get('addText').onclick=()=>{if(!sheets.selected)return;choiceText=get('signText').value.trim()||'TEXT';choiceImage=null;choicePanels=[];choiceValues={};choiceRotation=0;choiceSize=100;selected=null;partIndex=0;placement={};refreshOverlay();updatePanel();tell('Click the text arrow tip, then click where to place the lettering.');};
+    get('addText').onclick=()=>{if(!sheets.selected)return;choiceText=get('signText').value.trim()||'TEXT';choiceImage=null;choicePanels=[];choiceValues={};choiceRotation=0;choiceSize=100;selected=null;partIndex=0;addingArrow=null;placement=startPlacement();refreshOverlay();updatePanel();tell(placeMessage('text'));};
     get('signText').oninput=event=>{const text=event.target.value.slice(0,2000);if(current()&&typeof current().text==='string'){const sign=current(),before=app.engineeringText.layout(sign.text),after=app.engineeringText.layout(text);sign.width*=after.width/before.width;sign.text=text;changed();}else{choiceText=text;refreshOverlay();}};
-    for(const suffix of ['', 'Value'])get('signArrowRotation'+suffix).oninput=event=>{if(!current()||!event.target.checkValidity())return;current().arrowRotation=event.target.valueAsNumber;changed();};
+    for(const suffix of ['', 'Value'])get('signArrowRotation'+suffix).oninput=event=>{if(!current()||!event.target.checkValidity())return;setArrow(current(),arrowIndex,{rotation:event.target.valueAsNumber});changed();};
+    get('addSignArrow').onclick=()=>{
+      const sign=current();if(!sign)return;
+      if(addingArrow===sign.id){stopAddingArrow('Done adding arrows.');return;}
+      placement=null;addingArrow=sign.id;arrowCursor=null;refreshOverlay();updatePanel();tell('Click each new arrow tip location. Press Escape when done.');
+    };
+    get('removeSignArrow').onclick=()=>{const sign=current();if(!sign||!removeArrow(sign,arrowIndex))return;arrowIndex=Math.max(0,arrowIndex-1);changed();tell('Arrow removed.');};
     get('signSize').addEventListener('input',event=>{
       const sign=current(),value=event.target.valueAsNumber;if(!Number.isFinite(value))return;
       const size=Math.max(25,Math.min(2000,value));
@@ -547,8 +605,8 @@
         const custom={src:canvas.toDataURL('image/png'),width:canvas.width,height:canvas.height,name:pasted?'Pasted image':file.name};
         if(assembly){candidate={image:custom,values:{},scale:100};const destination=cell??belowAssembly();placeAssemblyPart('candidate',destination.row,destination.column);tell('Uploaded sign added.');return;}
         choiceText=null;choicePanelScale=100;choiceImage=custom;
-        choice=null;choiceValues={};choicePanels=[];choiceRotation=0;selected=null;partIndex=0;placement={};
-        updatePanel();refreshOverlay();tell((pasted?'Image pasted. ':'')+'Click the arrow tip location, then the sign face location.');
+        choice=null;choiceValues={};choicePanels=[];choiceRotation=0;selected=null;partIndex=0;addingArrow=null;placement=startPlacement();
+        updatePanel();refreshOverlay();tell((pasted?'Image pasted. ':'')+placeMessage());
       }catch(error){tell(`Could not load that image: ${error.message}`);}finally{URL.revokeObjectURL(url);}
     }
     for(const id of ['uploadSign','uploadAssemblySign','uploadSignPicker'])get(id).addEventListener('click',()=>get('signImageFile').click());
@@ -562,80 +620,150 @@
       if(file){event.preventDefault();importSignImage(file,true);}
     });
     workspace.addEventListener('pointerdown',event=>{
-      if (!active() || !placement || event.button!==0 || !event.isPrimary)return;
+      if (!active() || !(placement || addingArrow) || event.button!==0 || !event.isPrimary)return;
       event.preventDefault();event.stopImmediatePropagation();
       const sheet=sheets.selected,point=sheets.toImage(event.clientX,event.clientY);
       if(point.x<0 || point.y<0 || point.x>sheet.width || point.y>sheet.height){tell('Place the sign on the sheet.');return;}
-      if(!placement.post){placement.post=point;tell('Click where to show the sign face.');return;}
-      const sign={...structuredClone(draft()),id:crypto.randomUUID(),design:choice,x:point.x,y:point.y,postX:placement.post.x,postY:placement.post.y,width:(choiceText!=null?app.engineeringText.layout(choiceText).width/app.engineeringGlyphs.units*24:80)/sheet.view.scale,size:choiceSize,values:structuredClone(choiceValues)};
-      (sheet.signs??=[]).push(sign);selected=sign.id;selectedSheet=sheet;placement=null;changed();tell('Drag the sign face or its arrow tip to adjust the callout.');
+      if(!placement){
+        const target=current();if(!target||addingArrow!==target.id){stopAddingArrow();return;}
+        (target.arrows??=[]).push({x:point.x,y:point.y});arrowIndex=target.arrows.length;arrowCursor=null;changed();
+        tell(`Arrow ${arrowIndex+1} added. Click to add another, or press Escape when done.`);return;
+      }
+      if(!placement.first){placement.first=point;tell(placement.faceFirst?'Click the arrow tip location.':`Click where to show the ${choiceText!=null?'lettering':'sign face'}.`);return;}
+      const face=placement.faceFirst?placement.first:point,tip=placement.faceFirst?point:placement.first;
+      const sign={...structuredClone(draft()),id:crypto.randomUUID(),design:choice,x:face.x,y:face.y,postX:tip.x,postY:tip.y,width:(choiceText!=null?app.engineeringText.layout(choiceText).width/app.engineeringGlyphs.units*24:80)/sheet.view.scale,size:choiceSize,values:structuredClone(choiceValues)};
+      (sheet.signs??=[]).push(sign);selected=sign.id;selectedSheet=sheet;placement=null;arrowIndex=0;changed();tell('Drag the sign face or its arrow tip to adjust the callout.');
     },true);
     workspace.addEventListener('pointermove',event=>{
-      if(!placement?.post)return;placement.cursor=sheets.toImage(event.clientX,event.clientY);
+      if(placement?.first)placement.cursor=sheets.toImage(event.clientX,event.clientY);
+      else if(addingArrow&&addingArrow===selected)arrowCursor=sheets.toImage(event.clientX,event.clientY);
+      else return;
       previewFrame ||= requestAnimationFrame(refreshOverlay);
     });
-    workspace.addEventListener('dblclick',event=>{if(placement || event.target.closest('.signOverlay')){event.preventDefault();event.stopImmediatePropagation();}},true);
+    workspace.addEventListener('dblclick',event=>{if(placement || addingArrow || event.target.closest('.signOverlay')){event.preventDefault();event.stopImmediatePropagation();}},true);
     overlay.addEventListener('pointerdown',event=>{
       const handle=event.target.closest('button[data-sign]');if(!handle || placement || event.button!==0)return;
-      event.preventDefault();event.stopPropagation();if(selected!==handle.dataset.sign)partIndex=0;selected=handle.dataset.sign;selectedSheet=sheets.selected;
+      event.preventDefault();event.stopPropagation();if(selected!==handle.dataset.sign){partIndex=0;arrowIndex=0;addingArrow=null;}selected=handle.dataset.sign;selectedSheet=sheets.selected;
       const sign=current();if(!sign)return;
-      dragging={id:sign.id,part:handle.dataset.part,sheet:sheets.selected,pointer:event.pointerId,start:sheets.toImage(event.clientX,event.clientY),before:{...sign},handle};
+      const arrow=+(handle.dataset.arrow??0);if(handle.dataset.arrow!=null)arrowIndex=arrow;
+      dragging={id:sign.id,part:handle.dataset.part,arrow,sheet:sheets.selected,pointer:event.pointerId,start:sheets.toImage(event.clientX,event.clientY),before:structuredClone(sign),handle};
       handle.setPointerCapture(event.pointerId);handle.focus({preventScroll:true});app.showEditor(assemblyPanel.hidden?'signsEditor':'signAssemblyEditor');updatePanel();
     });
     overlay.addEventListener('pointermove',event=>{
       if(!dragging || event.pointerId!==dragging.pointer)return;
-      const {before,part,start}=dragging,p=sheets.toImage(event.clientX,event.clientY),sign=current();if(!sign)return;
-      if(part==='arrowRotate'){sign.arrowRotation=(Math.atan2(p.y-sign.postY,p.x-sign.postX)*180/Math.PI+90+360)%360;}
-      else if(part==='post'){sign.postX=before.postX+p.x-start.x;sign.postY=before.postY+p.y-start.y;}
+      const {before,part,start,arrow:i}=dragging,p=sheets.toImage(event.clientX,event.clientY),sign=current();if(!sign)return;
+      const tip=arrowsOf(sign)[i],was=arrowsOf(before)[i];
+      if(part==='arrowRotate'){setArrow(sign,i,{rotation:(Math.atan2(p.y-tip.y,p.x-tip.x)*180/Math.PI+90+360)%360});}
+      else if(part==='post'){setArrow(sign,i,{x:was.x+p.x-start.x,y:was.y+p.y-start.y});}
       else {sign.x=before.x+p.x-start.x;sign.y=before.y+p.y-start.y;}
       dragFrame ||= requestAnimationFrame(()=>{dragFrame=0;if(dragging)renderSigns();});
       // The hit target follows the drag without replacing the capture owner.
-      const at=sheets.toScreen(part==='arrowRotate'?{x:sign.postX+L.rotate(0,-32/sheets.selected.view.scale,sign.arrowRotation).x,y:sign.postY+L.rotate(0,-32/sheets.selected.view.scale,sign.arrowRotation).y}:part==='post'?{x:sign.postX,y:sign.postY}:sign),size=dimensions(sign);
+      const now=arrowsOf(sign)[i],turned=L.rotate(0,-32/sheets.selected.view.scale,heading(sign,now));
+      const at=sheets.toScreen(part==='arrowRotate'?{x:now.x+turned.x,y:now.y+turned.y}:part==='post'?now:sign),size=dimensions(sign);
       dragging.handle.style.left=`${at.x-(part==='face'?size.width*sheets.selected.view.scale/2:0)}px`;
       dragging.handle.style.top=`${at.y-(part==='face'?size.height*sheets.selected.view.scale/2:0)}px`;
     });
     function endDrag(event) {
       if(!dragging || event.pointerId!==dragging.pointer)return;
       const d=dragging;
-      if(event.type==='pointercancel' && current()){Object.assign(current(),d.before);if(d.before.arrowRotation==null)delete current().arrowRotation;}
+      if(event.type==='pointercancel' && current()){const sign=current();for(const key of Object.keys(sign))if(!(key in d.before))delete sign[key];Object.assign(sign,d.before);}
       dragging=null;
       if(d.handle.hasPointerCapture(event.pointerId))d.handle.releasePointerCapture(event.pointerId);
-      changed();focusHandle(d.id,d.part);
+      changed();focusHandle(d.id,d.part,d.arrow);
     }
     overlay.addEventListener('pointerup',endDrag);overlay.addEventListener('pointercancel',endDrag);
     overlay.addEventListener('click',event=>event.stopPropagation());
     const arrows={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
     overlay.addEventListener('keydown',event=>{
       const handle=event.target.closest('button[data-sign]');if(!handle)return;
-      if(selected!==handle.dataset.sign)partIndex=0;selected=handle.dataset.sign;selectedSheet=sheets.selected;
-      if(event.key==='Enter' || event.key===' '){event.preventDefault();app.showEditor(assemblyPanel.hidden?'signsEditor':'signAssemblyEditor');updatePanel();refreshOverlay();focusHandle(selected,handle.dataset.part);return;}
+      if(selected!==handle.dataset.sign){partIndex=0;arrowIndex=0;addingArrow=null;}selected=handle.dataset.sign;selectedSheet=sheets.selected;
+      const i=+(handle.dataset.arrow??0);if(handle.dataset.arrow!=null)arrowIndex=i;
+      if(event.key==='Enter' || event.key===' '){event.preventDefault();app.showEditor(assemblyPanel.hidden?'signsEditor':'signAssemblyEditor');updatePanel();refreshOverlay();focusHandle(selected,handle.dataset.part,i);return;}
       if(!arrows[event.key])return;event.preventDefault();event.stopPropagation();
-      const sign=current(),step=(event.shiftKey?10:1)/sheets.selected.view.scale,[dx,dy]=arrows[event.key],part=handle.dataset.part;
-      if(part==='arrowRotate'){sign.arrowRotation=((sign.arrowRotation??Math.atan2(sign.postY-sign.y,sign.postX-sign.x)*180/Math.PI)+(dx||-dy)*(event.shiftKey?15:1)+360)%360;}else if(part==='post'){sign.postX+=dx*step;sign.postY+=dy*step;}else{sign.x+=dx*step;sign.y+=dy*step;}
-      changed();focusHandle(selected,part);
+      const sign=current(),step=(event.shiftKey?10:1)/sheets.selected.view.scale,[dx,dy]=arrows[event.key],part=handle.dataset.part,tip=arrowsOf(sign)[i];
+      if(part==='arrowRotate'){setArrow(sign,i,{rotation:(heading(sign,tip)+(dx||-dy)*(event.shiftKey?15:1)+360)%360});}else if(part==='post'){setArrow(sign,i,{x:tip.x+dx*step,y:tip.y+dy*step});}else{sign.x+=dx*step;sign.y+=dy*step;}
+      changed();focusHandle(selected,part,i);
     });
     document.addEventListener('keydown',event=>{
       if(!active() || picker.open || event.target.closest('input,select,textarea,[contenteditable="true"]'))return;
       if(event.key==='Escape' && placement){event.preventDefault();event.stopImmediatePropagation();placement=null;refreshOverlay();updatePanel();tell('Placement canceled.');}
+      else if((event.key==='Escape'||event.key==='Enter') && addingArrow){event.preventDefault();event.stopImmediatePropagation();stopAddingArrow('Done adding arrows.');}
+      // Delete on a focused arrow tip or rotate handle removes just that arrow
+      // while the sign has more than one.
+      else if((event.key==='Delete' || event.key==='Backspace') && current() && event.target.closest?.('.signOverlay [data-arrow]') && arrowsOf(current()).length>1){
+        event.preventDefault();removeArrow(current(),+event.target.closest('[data-arrow]').dataset.arrow);arrowIndex=0;changed();tell('Arrow removed.');
+      }
       // One level at a time: an assembly panel, then the sign, then the panel closes.
-      else if(event.key==='Escape' && selected && !event.target.closest?.('input,select,textarea,dialog')){event.preventDefault();event.stopImmediatePropagation();if(partIndex>0)partIndex=0;else selected=null;refreshOverlay();updatePanel();}
+      else if(event.key==='Escape' && selected && !event.target.closest?.('input,select,textarea,dialog')){event.preventDefault();event.stopImmediatePropagation();if(partIndex>0)partIndex=0;else{selected=null;arrowIndex=0;}refreshOverlay();updatePanel();}
       else if((event.key==='Delete' || event.key==='Backspace') && current()){event.preventDefault();if(!assemblyPanel.hidden)removeAssemblyPart();else remove();}
     },true);
-    new MutationObserver(()=>{if(!active())placement=null;updatePanel();refreshOverlay();}).observe(panel,{attributes:true,attributeFilter:['hidden']});
+    new MutationObserver(()=>{if(!active()){placement=null;addingArrow=null;}updatePanel();refreshOverlay();}).observe(panel,{attributes:true,attributeFilter:['hidden']});
     document.addEventListener('sheetview',refreshOverlay);
     async function loadParts(sign){await Promise.all(L.parts(sign).filter(p=>!p.image&&typeof p.text!=='string').map(p=>loadArt(p.design)));}
     async function ready(sheet) {
       await loadCatalog();await Promise.all((sheet.signs??[]).map(loadParts));app.roadEditor.render();
     }
     for(const event of ['sheetchange','sheethistory'])document.addEventListener(event,()=>{
-      cancelDragFrame();placement=null;dragging=null;partIndex=0;fieldsFor=null;invalidFields.clear();if(selectedSheet!==sheets.selected)selected=null;
+      cancelDragFrame();placement=null;addingArrow=null;arrowCursor=null;dragging=null;partIndex=0;arrowIndex=0;fieldsFor=null;invalidFields.clear();if(selectedSheet!==sheets.selected)selected=null;
       updatePanel();refreshOverlay();if(sheets.selected) { tell('Choose a sign, then click Add Sign.'); } if(sheets.selected)ready(sheets.selected).catch(error=>tell(error.message));
     });
     // For selection: a sign's face, centered on its x, y.
     const box = sign => { const { width, height } = dimensions(sign); return { x: sign.x, y: sign.y, width, height, rotation: app.traffic.angle(sign.rotation) }; };
     // Opens a sign in the Signs panel, selected (right-click Edit).
-    const focus = id => { app.showEditor?.('signsEditor'); selected=id; selectedSheet=sheets.selected; partIndex=0; refreshOverlay(); updatePanel(); app.selection?.editorChanged(); };
-    app.signs={selectedItem:()=>active()&&current()?{kind:"signs",id:selected}:null,diagnostics:()=>structuredClone({selected,draft:draft(),partIndex,appendPanel}),draw,updateDrawing,refreshOverlay,ready,box,focus};
+    const focus = id => { app.showEditor?.('signsEditor'); if(selected!==id){arrowIndex=0;addingArrow=null;} selected=id; selectedSheet=sheets.selected; partIndex=0; refreshOverlay(); updatePanel(); app.selection?.editorChanged(); };
+    // Copy as PNG: the selected sign (or the one being chosen) with its whole
+    // assembly, upright, faces only (no leader), on a transparent background.
+    // Vector artwork is filled with Path2D and pasted images drawn directly, so
+    // the canvas never loads an SVG image (which can taint it in Safari).
+    const COPY_WIDTH=800, COPY_MAX=4096;
+    const loadImage=src=>new Promise((resolve,reject)=>{const image=new Image();image.onload=()=>resolve(image);image.onerror=()=>reject(Error('Could not read a pasted sign image.'));image.src=src;});
+    async function signPNG(sign) {
+      await loadParts(sign);
+      const {width,height,items}=L.layout({...sign,width:COPY_WIDTH,size:100},measure);
+      const k=Math.min(1,COPY_MAX/Math.max(width,height));
+      const canvas=document.createElement('canvas');
+      canvas.width=Math.max(1,Math.round(width*k));canvas.height=Math.max(1,Math.round(height*k));
+      const g=canvas.getContext('2d');
+      g.scale(k,k);g.translate(width/2,height/2);
+      for(const item of items){
+        const p=item.part,entry=entryFor(p);if(!entry)continue;
+        const left=item.x-item.width/2,top=item.y-item.height/2;
+        if(p.image){g.drawImage(await loadImage(p.image.src),left,top,item.width,item.height);continue;}
+        const unit=item.width/(entry.box[0]+(typeof p.text==='string'?0:D.expansion(fields(p.design),p.values,app.signAlphabets)));
+        g.save();g.translate(left,top);g.scale(unit,unit);
+        for(const attrs of drawnPaths(p)){
+          const path=new Path2D(attrs.d),fill=attrs.fill??'#000000';
+          if(fill!=='none'){g.fillStyle=fill;g.fill(path,attrs['fill-rule']==='evenodd'?'evenodd':'nonzero');}
+          if(attrs.stroke&&attrs.stroke!=='none'){g.strokeStyle=attrs.stroke;g.lineWidth=+(attrs['stroke-width']??1);g.stroke(path);}
+        }
+        g.restore();
+      }
+      return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(Error('Could not create the image.')),'image/png'));
+    }
+    // Clipboard write after SignMaker's copyExportTargetToClipboard (GPL-3.0):
+    // a promised PNG keeps Safari's user-gesture permission while it renders;
+    // a browser that refuses image clipboard access gets the PNG downloaded.
+    async function copySign(button) {
+      const sign=current()??draft(),entry=entryFor(sign);if(!entry)return;
+      const snapshot=structuredClone(sign),name=L.parts(snapshot).length>1?'Sign assembly':typeof snapshot.text==='string'?'Text':entry.code;
+      const png=signPNG(snapshot);
+      button.disabled=true;tell('Copying…');
+      try{
+        if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined')throw Object.assign(Error('Image copying is unavailable.'),{unsupported:true});
+        let item;
+        try{item=new ClipboardItem({'image/png':png});}catch{item=new ClipboardItem({'image/png':await png});}
+        await navigator.clipboard.write([item]);
+        tell(`Copied ${name==='Sign assembly'?'the sign assembly':'the sign'} as a transparent PNG.`);
+      }catch(error){
+        try{
+          const blob=await png,url=URL.createObjectURL(blob),link=document.createElement('a');
+          link.href=url;link.download=`${name.replace(/[\\/:*?"<>|]/g,'-')}.png`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+          tell(error.unsupported?"This browser can't copy images, so the PNG was downloaded instead.":'The browser blocked clipboard access, so the PNG was downloaded instead.');
+        }catch(renderError){tell(`Could not copy the sign: ${renderError.message}`);}
+      }finally{button.disabled=false;updatePanel();}
+    }
+    for(const id of ['copySignImage','copyAssemblyImage'])get(id).addEventListener('click',event=>copySign(event.currentTarget));
+    app.signs={selectedItem:()=>active()&&current()?{kind:"signs",id:selected}:null,diagnostics:()=>structuredClone({selected,draft:draft(),partIndex,appendPanel,arrowIndex,addingArrow}),draw,updateDrawing,refreshOverlay,ready,box,focus};
     loadCatalog().then(async()=>{await loadArt(choice);updatePanel();if(sheets.selected)return ready(sheets.selected);}).catch(error=>tell(error.message));
     updatePanel();
   });

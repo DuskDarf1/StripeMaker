@@ -100,8 +100,8 @@
       if (kind === 'markings') return app.markings.outlines(id);
       if (kind === 'lines') return [app.longitudinal.pathOf(item)].filter(p => p.length);
       if (kind === 'surfaces') {
-        const road = roadOf(item.on.road);
-        return road ? [app.roadEditor.laneStrip(s, road, item.on.lane, item.from, item.to, item.color).map(p=>app.itemTransform.apply(item,p))] : [];
+        const ring = app.surfaces?.strip(s, item) ?? [];
+        return ring.length ? [ring.map(p=>app.itemTransform.apply(item,p))] : [];
       }
       const box = app.signs?.box(item);
       if (!box) return [];
@@ -150,7 +150,7 @@
     function useEditorSelection() {
       if(editorOverride&&!total())editorOverride=false;
       if(active()||editorOverride)return;
-      const hit=[app.roadEditor,app.intersections,app.markings,app.longitudinal,app.signs].map(editor=>editor?.selectedItem?.()).find(Boolean);
+      const hit=[app.roadEditor,app.intersections,app.surfaces,app.markings,app.longitudinal,app.signs].map(editor=>editor?.selectedItem?.()).find(Boolean);
       for(const kind of KINDS)selection.get(kind).clear();
       if(hit&&selection.has(hit.kind)) {
         selection.get(hit.kind).add(hit.id);
@@ -177,7 +177,7 @@
         for(const binding of [a.binding,...a.links??[]]) {
           const r=binding&&roadOf(binding.road);if(r?.ends[binding.e])joints.add(r.ends[binding.e].joint);
         }
-      for(const joint of s.joints)if(joints.has(joint.id)){point(joint);if(joint.dir)joint.dir=vector(joint.dir);}
+      for(const joint of s.joints)if(joints.has(joint.id)){point(joint);if(joint.dir)joint.dir=vector(joint.dir);if(joint.hug&&!(roadIds.has(joint.hug.on.road)||interIds.has(joint.hug.on.intersection)))delete joint.hug;}
       const movedEnds=[];
       for(const road of s.roads)for(const [e,end]of road.ends.entries())if(joints.has(end.joint)) {
         if(end.dir)end.dir=vector(end.dir);movedEnds.push({road,e,end});
@@ -299,7 +299,7 @@
         return copy;
       });
       const signs = (s.signs ?? []).filter(sign => ids('signs').has(sign.id)).map(clone);
-      const surfaces = (s.surfaces ?? []).filter(x => ids('surfaces').has(x.id) || roadIds.has(x.on.road)).map(clone);
+      const surfaces = (s.surfaces ?? []).filter(x => ids('surfaces').has(x.id) || roadIds.has(x.on.road) || interIds.has(x.on.intersection)).map(clone);
       // Markings and lines copied without their road are pasted onto the lane under the pointer.
       const loose = {
         markings: markings.filter(m => !onCopied(m.on) && !(m.a?.on && roadIds.has(m.a.on.road))),
@@ -354,6 +354,8 @@
       for (const joint of c.joints) {
         joint.id = jointMap.get(joint.id);
         move(joint);
+        // A pasted sidewalk node keeps its place but not its edge anchor.
+        delete joint.hug;
         joint.root = roadMap.get(joint.root) ?? c.roads.find(road => road.ends.some(end => end.joint === joint.id))?.id;
         for (const link of joint.links) { link.a = roadMap.get(link.a); link.b = roadMap.get(link.b); }
       }
@@ -443,7 +445,12 @@
           if (!surfaceSpans.has(surface.span)) surfaceSpans.set(surface.span, uuid());
           surface.span = surfaceSpans.get(surface.span);
         }
+        if (surface.group) {
+          if (!surfaceSpans.has(`group:${surface.group}`)) surfaceSpans.set(`group:${surface.group}`, uuid());
+          surface.group = surfaceSpans.get(`group:${surface.group}`);
+        }
         if (roadMap.has(surface.on.road)) surface.on.road = roadMap.get(surface.on.road);
+        else if (surface.on.intersection != null && interMap.has(surface.on.intersection)) surface.on.intersection = interMap.get(surface.on.intersection);
         else if (lane?.on?.road != null) {
           const span = surface.to - surface.from;
           surface.on = { road: lane.on.road, lane: lane.on.lane };
@@ -460,6 +467,7 @@
         const post = { x: sign.postX, y: sign.postY };
         move(post);
         Object.assign(sign, { postX: post.x, postY: post.y });
+        for (const arrow of sign.arrows ?? []) move(arrow);
       }
       for(const kind of ['markings','lines','surfaces'])for(const item of c[kind]??[])if(item.placementTransform) {
         item.placementTransform.x/=k;item.placementTransform.y/=k;
@@ -516,7 +524,7 @@
       s.markings = (s.markings ?? []).filter(m => !ids('markings').has(m.id) && !roadIds.has(m.on?.road) && !ids('intersections').has(m.on?.intersection));
       s.lines = (s.lines ?? []).filter(l => !ids('lines').has(l.id) && !roadIds.has(l.on?.road));
       s.signs = (s.signs ?? []).filter(sign => !ids('signs').has(sign.id));
-      s.surfaces = (s.surfaces ?? []).filter(x => !ids('surfaces').has(x.id) && !roadIds.has(x.on.road));
+      s.surfaces = (s.surfaces ?? []).filter(x => !ids('surfaces').has(x.id) && !roadIds.has(x.on.road) && !ids('intersections').has(x.on.intersection));
       const what = describe(Object.fromEntries(KINDS.map(kind => [kind, kind === 'roads' ? roadIds.size : ids(kind).size])));
       if (items === selection) KINDS.forEach(kind => selection.get(kind).clear());
       commit();
@@ -527,7 +535,11 @@
     function moveBy(dx, dy) {
       const s = sheet(), roadIds = selection.get('roads');
       const joints = new Set(s.roads.filter(road => roadIds.has(road.id)).flatMap(road => road.ends.map(end => end.joint)));
-      for (const joint of s.joints) if (joints.has(joint.id)) { joint.x += dx; joint.y += dy; }
+      for (const joint of s.joints) if (joints.has(joint.id)) {
+        joint.x += dx; joint.y += dy;
+        // A sidewalk node beside an edge that isn't moving lets go of it.
+        if (joint.hug && !(roadIds.has(joint.hug.on.road) || selection.get('intersections').has(joint.hug.on.intersection))) delete joint.hug;
+      }
       for (const item of s.intersections ?? []) if (selection.get('intersections').has(item.id)) { item.x += dx; item.y += dy; }
       for (const median of s.medians ?? []) if (selection.get('medians').has(median.id)) {
         for (const p of median.points) {
@@ -535,7 +547,7 @@
           if (p.on && !(roadIds.has(p.on.road) || selection.get('intersections').has(p.on.intersection))) delete p.on;
         }
       }
-      for (const sign of s.signs ?? []) if (selection.get('signs').has(sign.id)) { sign.x += dx; sign.y += dy; sign.postX += dx; sign.postY += dy; }
+      for (const sign of s.signs ?? []) if (selection.get('signs').has(sign.id)) { sign.x += dx; sign.y += dy; sign.postX += dx; sign.postY += dy; for (const arrow of sign.arrows ?? []) { arrow.x += dx; arrow.y += dy; } }
       const onMoved=on=>on&&(roadIds.has(on.road)||selection.get('intersections').has(on.intersection));
       for(const kind of ['markings','lines','surfaces'])for(const item of s[kind]??[]) {
         const baseMoves=onMoved(item.on)||(item.a?.on&&item.b?.on&&onMoved(item.a.on)&&onMoved(item.b.on));
@@ -730,6 +742,7 @@
       else if (hit.kind === 'intersections') app.intersections.focusAt(point);
       else if (hit.kind === 'lines') app.longitudinal.focus(hit.id);
       else if (hit.kind === 'signs') app.signs.focus(hit.id);
+      else if (hit.kind === 'surfaces') app.surfaces?.focus(hit.id);
     }
     const just = hit => new Map(KINDS.map(kind => [kind, new Set(kind === hit.kind ? [hit.id] : [])]));
     workspace.addEventListener('contextmenu', event => {
@@ -744,6 +757,7 @@
       const restyle = changes => () => { Object.assign(surface, changes); commit(); };
       const entries = hit ? [
         ...(surface ? [
+          { label: 'Edit Colored Pavement', run: () => app.surfaces?.focus(surface.id) },
           { label: surface.color === 'green' ? 'Make Red (Bus Lane)' : 'Make Green (Bike Lane)', run: restyle({ color: surface.color === 'green' ? 'red' : 'green' }) },
           ...['solid', 'dotted', 'conflict'].filter(p => p !== surface.pattern && (p !== 'conflict' || surface.color === 'green'))
             .map(p => ({ label: { solid: 'Solid Pattern', dotted: 'Dotted Pattern (2 ft / 4 ft)', conflict: 'Conflict Pattern (50 ft solid ends)' }[p], run: restyle({ pattern: p }) })),

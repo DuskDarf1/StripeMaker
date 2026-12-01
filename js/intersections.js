@@ -279,6 +279,11 @@
         inputLane = null;
       }
       title.lastChild.textContent = round(item) ? " Roundabout " : " Intersection ";
+      // Concrete pavement on any level (elevated intersections are always
+      // concrete decks). Stored as `surface: "concrete"`; missing is asphalt.
+      field("Pavement", item.surface === "concrete" ? "concrete" : "asphalt", value => change(x => { if (value === "concrete") x.surface = "concrete"; else delete x.surface; }), {
+        key: "pavement", choices: [["asphalt", "Asphalt"], ["concrete", "Concrete"]],
+      });
       if (round(item)) return renderRoundabout(item);
       renderIslands(item);
       field("Approach", chosen, chooseApproach, {
@@ -345,11 +350,18 @@
             a.width = v;
             for(const id of a.inLanes)if(a.laneDetails?.[id])a.laneDetails[id].width=v;
           }),
-        { min: 8, max: 50, step: 0.5, disabled: bound },
+        { min: 1, max: 50, step: 0.5, disabled: bound },
       );
-      field(app.traffic.reversed?"Incoming width (ft)":"Outgoing width (ft)", a.outWidth, v => change(() => { a.outWidth = v; for(const id of a.outLanes)if(a.laneDetails?.[id])a.laneDetails[id].width=v; }), { min: 8, max: 50, step: 0.5, disabled: bound });
+      field(app.traffic.reversed?"Incoming width (ft)":"Outgoing width (ft)", a.outWidth, v => change(() => { a.outWidth = v; for(const id of a.outLanes)if(a.laneDetails?.[id])a.laneDetails[id].width=v; }), { min: 1, max: 50, step: 0.5, disabled: bound });
       hint('Drag the square Bézier handle to curve this whole approach. Double-click it to straighten.');
-      if(a.approachCurve)button('Straighten Whole Approach',()=>change(()=>G.straightenApproach(a)),fields);
+      if(a.incoming&&a.outgoing) {
+        hint('Each direction also has a square handle of its own beside it: drag it to curve just those lanes. A connected road turns to match.');
+        for(const incoming of [true,false])if(a.sideCurves?.[incoming?'incoming':'outgoing']) {
+          const label=(incoming!==app.traffic.reversed)?'Incoming':'Outgoing';
+          button(`Reset ${label} Curve`,()=>change(()=>G.resetSideCurve(a,incoming)),fields);
+        }
+      }
+      if(a.approachCurve||a.sideCurves)button('Straighten Whole Approach',()=>change(()=>G.straightenApproach(a)),fields);
       field("Corner radius (ft)", a.radius, (v) => change(() => (a.radius = v)), { max: 200, step: 0.5 });
       hint(
         "Radius rounds the corner clockwise from this approach; it is limited by the available space. Zero is square.",
@@ -489,8 +501,8 @@
       field("Distance from center (ft)", +G.length(a).toFixed(1), (v) => change(() => Object.assign(a, G.mul(G.unit(a), v))), { min: 20, max: 3000, step: 0.5 });
       for (const [key, label] of [["incoming", app.traffic.reversed?"Exit lanes":"Entry lanes"], ["outgoing", app.traffic.reversed?"Entry lanes":"Exit lanes"]])
         field(label, a[key], (v) => changeRound(() => { a[key] = v; }), { max: s.mini ? 1 : 999, disabled: bound });
-      field(app.traffic.reversed?"Exit lane width (ft)":"Entry lane width (ft)", a.width, (v) => changeRound(() => { a.width = v; for (const id of a.inLanes) if (a.laneDetails?.[id]) a.laneDetails[id].width = v; }), { min: 8, max: 50, step: 0.5, disabled: bound });
-      field(app.traffic.reversed?"Entry lane width (ft)":"Exit lane width (ft)", a.outWidth, (v) => changeRound(() => { a.outWidth = v; for (const id of a.outLanes) if (a.laneDetails?.[id]) a.laneDetails[id].width = v; }), { min: 8, max: 50, step: 0.5, disabled: bound });
+      field(app.traffic.reversed?"Exit lane width (ft)":"Entry lane width (ft)", a.width, (v) => changeRound(() => { a.width = v; for (const id of a.inLanes) if (a.laneDetails?.[id]) a.laneDetails[id].width = v; }), { min: 1, max: 50, step: 0.5, disabled: bound });
+      field(app.traffic.reversed?"Entry lane width (ft)":"Exit lane width (ft)", a.outWidth, (v) => changeRound(() => { a.outWidth = v; for (const id of a.outLanes) if (a.laneDetails?.[id]) a.laneDetails[id].width = v; }), { min: 1, max: 50, step: 0.5, disabled: bound });
       if (a.incoming) {
         field("Yield line setback (ft)", a.yieldSetback, v => change(() => { a.yieldSetback = v; }), { key: "rb-yield", min: 0, max: 3000, step: 0.5 });
         hint("Drag the square on the yield line toward the road to move it outside the circle. Set setback to 0 to return it to the circle.");
@@ -677,6 +689,22 @@
         ()=>{select(item.id,a.id);showPanel();},{type:'approachCurve',approach:a.id},'rect');
       const tip='Drag to curve the whole approach. Both directions stay together. Arrow keys adjust the curve; double-click to straighten.';
       handle.setAttribute('aria-description',tip);svg('title',{},handle).textContent=tip;
+    }
+    // Each direction of the selected two-way approach has its own square
+    // Bézier handle beside the approach's, working the same way: drag to turn
+    // that direction's mouth and change its pull. The other direction stays
+    // put; a road connected to this direction turns with it.
+    function drawSideCurveControls(item, a, i, convert, pick) {
+      for (const incoming of [true, false]) {
+        const name = incoming ? "incoming" : "outgoing", h = G.sideCurveHandle(item, a, incoming);
+        const from = convert(h.from), p = convert(h.p);
+        svg("path", { d: `M${from.x} ${from.y}L${p.x} ${p.y}`, class: "intersectionControlLine" }, guides);
+        const handle = control(p, `Approach ${i + 1} ${name} lanes Bézier curve`,
+          `side-curve-${a.id}-${name}`, pick, { type: "sideCurve", approach: a.id, incoming }, "rect");
+        const tip = "Drag to curve only this direction's lanes. The other direction stays in place; a connected road turns to match. Arrow keys adjust the curve; double-click to reset this direction.";
+        handle.setAttribute("aria-description", tip);
+        svg("title", {}, handle).textContent = tip;
+      }
     }
     function drawRoundaboutControls(item, convert) {
       for (const [i, a] of item.approaches.entries()) {
@@ -1343,24 +1371,30 @@
     // opposite-direction side: the double yellow up to where the curbs start
     // curving, or both sides of a center median out to its nose. Lines are open
     // M/L stroked paths, so they export to PDF as vectors.
-    function drawMarkings(item, parent, convert, cuts = [], edgeCuts = []) {
-      if (round(item)) return drawRoundaboutMarkings(item, parent, convert, cuts);
-      const style = roads.markingStyle;
-      const width = G.length(G.sub(convert({ x: style.lineFeet, y: 0 }), convert({ x: 0, y: 0 })));
-      const stroke = (points, color, lineWidth = width) => {
-        const world=points.map(convert),parts=edgeCuts.length?app.markingTrim.trim(world,edgeCuts):[{points:world}];
-        for(const part of parts)svg(
-          "path",
-          {
-            d: line(part.points),
-            class: "roadMarking",
-            fill: "none",
-            stroke: color,
-            "stroke-width": lineWidth,
-          },
-          parent,
-        );
-      };
+    // A median's line wraps its rounded nose: up one side from the mouth, around
+    // the nose on the island's own center, and back down the other side.
+    // `center` is the island's center offset, `half` its half width, `ring` the
+    // line's distance from that center.
+    const around = (a, center, half, nose, ring, mouthRing=ring) => {
+      const tip = G.reach(a, half, nose) - half,bend=Math.min(tip/2,Math.max(half,6)),
+        coordinates = [[center-mouthRing,0]];
+      if(mouthRing!==ring)coordinates.push([center-ring,-bend]);
+      coordinates.push([center-ring,-tip]);
+      for(let i=0;i<=24;i++){const t=Math.PI*i/24;coordinates.push([center-Math.cos(t)*ring,-tip-Math.sin(t)*ring]);}
+      if(mouthRing!==ring)coordinates.push([center+ring,-bend]);
+      coordinates.push([center+mouthRing,0]);
+      return G.localLine(a,coordinates);
+    };
+    // An ordinary intersection's own 6" edge lines (711-001), in local feet:
+    // the curbs round each corner, a two-way approach's double yellow up to
+    // the throat, and the lines wrapping raised/grass approach medians and
+    // same-direction islands. Each is a longitudinal target
+    // (`on: { intersection, edge: id }`) with its default line, so the
+    // Markings › Longitudinal tool selects and edits it like a road's lines.
+    // Painted medians keep their own outline and hatching.
+    function edgeLines(item) {
+      if (round(item)) return [];
+      const out = [], solid = color => ({ style: "solid", color });
       // Each corner joins one approach's outgoing-side edge to the next one's
       // incoming-side edge. An edge with lanes beside it is white (right of
       // traffic); a one-way approach's other edge is its traffic's left edge,
@@ -1379,31 +1413,52 @@
       const ordered = G.ordered(item);
       for (const [i, a] of ordered.entries()) {
         const b = ordered[(i + 1) % ordered.length];
-        const from = a.outgoing ? style.white : style.yellow,
-          to = b.incoming ? style.white : style.yellow,
-          points = G.corner(a, b).points;
-        if (from === to) stroke(points, from);
+        const from = a.outgoing ? "white" : "yellow", to = b.incoming ? "white" : "yellow", points = G.corner(a, b).points;
+        if (from === to) out.push({ id: `corner:${a.id}:${b.id}`, points, base: solid(from) });
         else {
           const [first, second] = halves(points);
-          stroke(first, from);
-          stroke(second, to);
+          out.push({ id: `corner:${a.id}:${b.id}:0`, points: first, base: solid(from) }, { id: `corner:${a.id}:${b.id}:1`, points: second, base: solid(to) });
         }
       }
-      // A median's line wraps its rounded nose: up one side from the mouth, around
-      // the nose on the island's own center, and back down the other side.
-      // `center` is the island's center offset, `half` its half width, `ring` the
-      // line's distance from that center.
-      const around = (a, center, half, nose, ring, mouthRing=ring) => {
-        const tip = G.reach(a, half, nose) - half,bend=Math.min(tip/2,Math.max(half,6)),
-          coordinates = [[center-mouthRing,0]];
-        if(mouthRing!==ring)coordinates.push([center-ring,-bend]);
-        coordinates.push([center-ring,-tip]);
-        for(let i=0;i<=24;i++){const t=Math.PI*i/24;coordinates.push([center-Math.cos(t)*ring,-tip-Math.sin(t)*ring]);}
-        if(mouthRing!==ring)coordinates.push([center+ring,-bend]);
-        coordinates.push([center+mouthRing,0]);
-        const points=G.localLine(a,coordinates);
-        return points;
+      for (const a of item.approaches) {
+        if (a.incoming && a.outgoing) {
+          if (a.median > 0) {
+            const ring = a.medianInset ? a.median / 2 + 5 / 12 : G.gap(a) / 2;
+            if (a.surface !== "painted") out.push({ id: `median:${a.id}`, points: around(a, 0, a.median / 2, a.nose, ring, G.gap(a) / 2), base: solid("yellow") });
+          } else {
+            const reach = G.dot(a, G.axes({angle:a.approachCurve?.axis??a.angle}).u) - G.throat(item, a);
+            if (reach > 0)
+              for (const side of [-1, 1])
+                out.push({ id: `center:${a.id}:${side < 0 ? "L" : "R"}`, points: G.approachLine(a,(side*G.gap(a))/2,0,-reach), base: solid("yellow") });
+          }
+        }
+        for (const incoming of [true, false])
+          for (const s of G.splits(a, incoming))
+            if (s.surface !== "painted")
+              out.push({ id: `split:${a.id}:${s.id}`, points: around(a, G.splitCenter(a, s), s.width / 2, s.nose, s.width / 2, s.inset ? 0 : s.width / 2), base: solid("white") });
+      }
+      return out.filter(e => e.points.length > 1).map(e => ({ ...e, points: e.points.map(p => ({ x: p.x, y: p.y })) }));
+    }
+    function drawMarkings(sheet, item, parent, convert, cuts = [], edgeCuts = []) {
+      if (round(item)) return drawRoundaboutMarkings(item, parent, convert, cuts);
+      const style = roads.markingStyle;
+      const width = G.length(G.sub(convert({ x: style.lineFeet, y: 0 }), convert({ x: 0, y: 0 })));
+      const stroke = (points, color, lineWidth = width) => {
+        const world=points.map(convert),parts=edgeCuts.length?app.markingTrim.trim(world,edgeCuts):[{points:world}];
+        for(const part of parts)svg(
+          "path",
+          {
+            d: line(part.points),
+            class: "roadMarking",
+            fill: "none",
+            stroke: color,
+            "stroke-width": lineWidth,
+          },
+          parent,
+        );
       };
+      for (const edge of edgeLines(item))
+        app.longitudinal.drawTarget(sheet, app.longitudinal.keyOf({ intersection: item.id, edge: edge.id }), edge.points.map(convert), edge.base, parent, edgeCuts, { edge: true, defaultLine: true });
       const painted = (a, model, center, half, nose, ring, mouthRing, key, defaultColor) => {
         if(model.color==='none')return;
         const paint = { ...model, color: model.color ?? defaultColor };
@@ -1421,27 +1476,13 @@
           `intersection-painted-${item.id}-${a.id}-${key}`);
       };
       for (const a of item.approaches) {
-        if (a.incoming && a.outgoing) {
-          if (a.median > 0) {
-            const ring = a.medianInset ? a.median / 2 + 5 / 12 : G.gap(a) / 2;
-            if (a.surface === "painted") painted(a, a, 0, a.median / 2, a.nose, ring, G.gap(a) / 2, "median", "yellow");
-            else stroke(around(a, 0, a.median / 2, a.nose, ring, G.gap(a) / 2), style.yellow);
-          }
-          else {
-            const reach = G.dot(a, G.axes({angle:a.approachCurve?.axis??a.angle}).u) - G.throat(item, a);
-            if (reach > 0)
-              for (const side of [-1, 1])
-                stroke(
-                  G.approachLine(a,(side*G.gap(a))/2,0,-reach),
-                  style.yellow,
-                );
-          }
+        if (a.incoming && a.outgoing && a.median > 0 && a.surface === "painted") {
+          const ring = a.medianInset ? a.median / 2 + 5 / 12 : G.gap(a) / 2;
+          painted(a, a, 0, a.median / 2, a.nose, ring, G.gap(a) / 2, "median", "yellow");
         }
         for (const incoming of [true, false])
-          for (const s of G.splits(a, incoming)) {
+          for (const s of G.splits(a, incoming))
             if (s.surface === "painted") painted(a, s, G.splitCenter(a, s), s.width / 2, s.nose, s.width / 2, s.inset ? 0 : s.width / 2, s.id, "white");
-            else stroke(around(a, G.splitCenter(a, s), s.width / 2, s.nose, s.width / 2, s.inset ? 0 : s.width / 2), style.white);
-          }
       }
     }
 
@@ -1714,8 +1755,9 @@
                 parent,
               );
             const laneOffset=G.dot(G.sub(p,a),G.axes(a).n);
-            const at = !round(item)&&a.approachCurve?G.local(a,laneOffset,-9):G.sub(p,G.mul(u,9)),
-              direction = G.mul(!round(item)&&a.approachCurve?G.approachFrame(a,-9).u:u, (effectiveIncoming ? -1 : 1)),
+            const curvedHere=!round(item)&&G.isCurved(a);
+            const at = curvedHere?G.local(a,laneOffset,-9):G.sub(p,G.mul(u,9)),
+              direction = G.mul(curvedHere?G.approachFrame(a,-9,laneOffset).u:u, (effectiveIncoming ? -1 : 1)),
               right = { x: -direction.y, y: direction.x };
             const targets=effectiveIncoming ? (round(item)
               ? (app.traffic.reversed
@@ -1880,6 +1922,7 @@
       for (const [i, a] of item.approaches.entries()) {
         drawApproachCurveControl(item,a,i,convert);
         const pick = () => (select(item.id, a.id), showPanel());
+        if (chosen === a.id && a.incoming && a.outgoing) drawSideCurveControls(item, a, i, convert, pick);
         for (const incoming of [true, false]) {
           const handle = control(
             convert(G.edge(a, incoming, margin)),
@@ -2094,7 +2137,7 @@
     // A road end arriving at the intersection (e = 1) feeds an incoming lane.
     const laneOf = (a, link) => (link.e ? a.inLanes : a.outLanes).indexOf(link.to);
     const mouthPose = (item, a, incoming, j) => round(item) ? RB.approachLane(item, a, incoming, j)
-      : { p: G.lane(a, incoming, j), angle: a.angle };
+      : { p: G.lane(a, incoming, j), angle: G.sideAngle(a, incoming) };
     const roadLanes = (sheet, link) => sheet.roads.find((r) => r.id === link.road)?.lanes ?? 0;
     const sameEnd = (link, end) => end && link.road === end.road && link.e === end.e;
     // `self` is a road end being moved, whose own lane link doesn't count.
@@ -2168,9 +2211,9 @@
       }
     }
     function prepareIndependentMouths(sheet, item) {
-      if (!round(item)) return;
       for (const a of item.approaches) {
-        const independent = [true, false].some(incoming => {
+        const independent = !round(item) ? [true, false].some(incoming => Math.abs(((G.sideAngle(a, incoming) - a.angle + 540) % 360) - 180) > 1e-7)
+          : [true, false].some(incoming => {
           const edit = a.bezierSides?.[incoming ? "entry" : "exit"];
           return a[incoming ? "incoming" : "outgoing"] && edit &&
             (Math.hypot(edit.connection?.along ?? 0, edit.connection?.across ?? 0) > 1e-7 ||
@@ -2336,6 +2379,8 @@
       } else if (d.type === "approachCurve") {
         if(round(item))RB.setApproachBezier(before,a,'mouth',delta);
         else G.setApproachBezier(before,a,delta);
+      } else if (d.type === "sideCurve") {
+        G.setSideCurve(before, a, d.incoming, delta);
       } else if (d.type === "approachBezier") {
         if (d.side && d.side !== "whole") RB.setApproachSideBezier(before, a, d.side, delta, d.end);
         else RB.setApproachBezier(before, a, d.end, delta);
@@ -2468,9 +2513,10 @@
       const tap = !cancel && !d.changed && d.type === "approachBend";
       const showBezier = tap && bendTap?.id === d.approach && performance.now() - bendTap.at < 500;
       bendTap = tap && !showBezier ? { id: d.approach, at: performance.now() } : null;
-      const curveTap=!cancel&&!d.changed&&d.type==='approachCurve';
-      const straighten=curveTap&&approachCurveTap?.id===d.approach&&performance.now()-approachCurveTap.at<500;
-      approachCurveTap=curveTap&&!straighten?{id:d.approach,at:performance.now()}:null;
+      const curveTap=!cancel&&!d.changed&&(d.type==='approachCurve'||d.type==='sideCurve');
+      const tapKey=d.type==='sideCurve'?`${d.approach}:${d.incoming}`:d.approach;
+      const straighten=curveTap&&approachCurveTap?.id===tapKey&&performance.now()-approachCurveTap.at<500;
+      approachCurveTap=curveTap&&!straighten?{id:tapKey,at:performance.now()}:null;
       dragging = null;
       snap = null;
       if (!cancel && d.type === "link" && d.changed && d.target && round(d.item)) {
@@ -2509,7 +2555,10 @@
       if (cancel) Object.assign(d.sheet, d.saved);
       if (!cancel && d.changed) commit();
       else { roads.render(); refresh(); }
-      if(straighten) {
+      if(straighten&&d.type==='sideCurve') {
+        const a=d.item.approaches.find(a=>a.id===d.approach);
+        if(a.sideCurves?.[d.incoming?'incoming':'outgoing'])change(()=>G.resetSideCurve(a,d.incoming));
+      } else if(straighten) {
         const a=d.item.approaches.find(a=>a.id===d.approach);
         if(round(d.item))changeRound(()=>RB.straightenApproach(a));
         else change(()=>G.straightenApproach(a));
@@ -2817,8 +2866,11 @@
         m.output = map.get(m.output);
       }
       for(const median of copy.medians??[]) {const old=median.id;median.id=G.id();map.set(old,median.id);for(const p of median.points)if(p.on){p.on.approach=map.get(p.on.approach)??p.on.approach;p.on.side=map.get(p.on.side)??p.on.side;const lane=/^lane:(in|out):(.+):(L|R)$/.exec(p.on.side);if(lane)p.on.side=`lane:${lane[1]}:${map.get(lane[2])??lane[2]}:${lane[3]}`;}}
-      const edgeLines=(sheets.selected.lines??[]).filter(line=>line.on?.intersection===item.id&&map.has(line.on.median)).map(line=>{
-        const next=structuredClone(line);next.id=G.id();next.on={...next.on,intersection:copy.id,median:map.get(line.on.median)};
+      // Edge ids name approaches and splits (`corner:<a>:<b>`, `split:<a>:<split>`).
+      const edgeId=id=>id.split(':').map(part=>map.get(part)??map.get(`split-${part}`)?.slice(6)??part).join(':');
+      const edgeLines=(sheets.selected.lines??[]).filter(line=>line.on?.intersection===item.id&&(map.has(line.on.median)||line.on.edge!=null)).map(line=>{
+        const next=structuredClone(line);next.id=G.id();
+        next.on=line.on.edge!=null?{...next.on,intersection:copy.id,edge:edgeId(line.on.edge)}:{...next.on,intersection:copy.id,median:map.get(line.on.median)};
         app.itemTransform.translate(next,copy.x-item.x,copy.y-item.y,true);return next;
       });
       (sheets.selected.lines??=[]).push(...edgeLines);
@@ -3095,7 +3147,8 @@
           if (!only(item)) continue;
           reconcile(sheet, item, solved);
           const gores=(sheet.gores??[]).filter(g=>g.intersection===item.id);
-          const key=JSON.stringify([sheet.id,sheet.inchesPerPixel,app.traffic.reversed,item,sheet.lines,cuts,edgeCuts,gores,
+          const surfaces=(sheet.surfaces??[]).filter(x=>x.on?.intersection===item.id).map(x=>[x,(sheet.surfaces??[]).filter(y=>y.span&&y.span===x.span)]);
+          const key=JSON.stringify([sheet.id,sheet.inchesPerPixel,app.traffic.reversed,item,sheet.lines,cuts,edgeCuts,gores,surfaces,surfaces.length?[sheet.roads,sheet.joints]:null,
             gores.length?[sheet.roads,sheet.joints]:null]);
           const cached=pavementDrawingCache.get(item);
           if(cached?.key===key && cached.sheet===sheet){
@@ -3104,8 +3157,9 @@
           }
           const counts=Object.fromEntries(['pavement','markings','selection'].map(name=>[name,layers[name].childNodes.length]));
           const convert = (p) => world(sheet, item, p);
-          drawPavement(item, layers.pavement, convert);
-          drawMarkings(item, layers.markings, convert, cuts,edgeCuts);
+          drawPavement(item, layers.pavement, convert, item.surface === "concrete" ? roads.medianStyle.concrete : null);
+          app.surfaces?.drawIntersection(sheet, item, layers.markings);
+          drawMarkings(sheet, item, layers.markings, convert, cuts,edgeCuts);
           roads.drawIntersectionGores(sheet,item,layers,solved,cuts);
           drawIslands(sheet,item,layers.markings,convert);
           const nodes=Object.fromEntries(['pavement','markings','selection'].map(name=>[name,[...layers[name].childNodes].slice(counts[name])]));
@@ -3120,7 +3174,8 @@
           reconcile(sheet, item, solved);
           const convert = (p) => world(sheet, item, p);
           drawPavement(item, parent, convert, roads.medianStyle.concrete);
-          drawMarkings(item, parent, convert, cuts);
+          app.surfaces?.drawIntersection(sheet, item, parent);
+          drawMarkings(sheet, item, parent, convert, cuts);
           roads.drawIntersectionGores(sheet,item,{pavement:parent,markings:parent,selection:parent},solved,cuts);
           drawIslands(sheet,item,parent,convert);
         }
@@ -3293,6 +3348,10 @@
             lineTargetCache.set(item,{key,targets:targets.slice(start)});
             continue;
           }
+          for (const edge of edgeLines(item)) {
+            const on = { intersection: item.id, edge: edge.id };
+            targets.push({ key: app.longitudinal.keyOf(on), points: edge.points.map(p => world(sheet, item, p)), on, edge: true });
+          }
           const paths = movementRoutes(item, sheet);
           for (const m of item.movements) {
             const route = paths.get(m.id),
@@ -3352,11 +3411,14 @@
             for (const incoming of [true, false]) {
               const ids = incoming ? a.inLanes : a.outLanes;
               if (!ids?.length) continue;
+              // A direction with its own curve follows it: run the track
+              // along that direction's inner edge, not the shared centerline.
+              const ref = G.sideCurved(a) ? (incoming ? -1 : 1) * G.gap(a) / 2 : 0;
               const edges = ids.map((_, j) => {
-                const left = incoming ? -G.boundary(a, true, j) : G.boundary(a, false, j);
+                const left = incoming ? -G.boundary(a, true, j) + ref : G.boundary(a, false, j) - ref;
                 return [left * k, (left + G.width(a,incoming,j)) * k];
               });
-              const ends = G.approachLine(a,0,incoming?0:-length,incoming?-length:0).map(p=>({...world(sheet,item,p),tangent:p.tangent}));
+              const ends = G.approachLine(a,ref,incoming?0:-length,incoming?-length:0).map(p=>({...world(sheet,item,p),tangent:p.tangent}));
               tracks.push({
                 key: `i:${item.id}:${a.id}:${incoming ? "in" : "out"}`,
                 on: { intersection: item.id, approach: a.id, incoming },
@@ -3368,6 +3430,31 @@
                 bounds: ends.map(()=>edges),
               });
             }
+          }
+          // Each movement is a one-lane track along its path, so lateral
+          // markings (arrows, words, lines) can go in or through the
+          // intersection. Its width blends from the incoming lane's to the
+          // outgoing lane's, as the movement's edge lines do (lineTargets).
+          const paths = item.movements?.length ? movementRoutes(item, sheet) : null;
+          for (const m of item.movements ?? []) {
+            const route = paths.get(m.id), a = item.approaches.find((x) => x.id === m.from), b = item.approaches.find((x) => x.id === m.to);
+            if (!route || route.length < 2 || !a || !b) continue;
+            const along = [0];
+            for (let i = 1; i < route.length; i++) along.push(along[i - 1] + G.length(G.sub(route[i], route[i - 1])));
+            const total = along.at(-1) || 1, k = scale(sheet);
+            const w0 = G.width(a, true, a.inLanes.indexOf(m.input)), w1 = G.width(b, false, b.outLanes.indexOf(m.output));
+            const s0 = a.laneDetails?.[m.input]?.centerShift ?? 0, s1 = b.laneDetails?.[m.output]?.centerShift ?? 0;
+            tracks.push({
+              key: `i:${item.id}:m:${m.id}`,
+              on: { intersection: item.id, movement: m.id },
+              movement: true,
+              lanes: [m.id], laneDetails: [{}], bikeLanes: [false], paintedGoreBoundaries: [false],
+              line: route.map((p) => world(sheet, item, p)),
+              bounds: along.map((d) => {
+                const f = d / total, half = (w0 + (w1 - w0) * f) / 2, shift = s0 + (s1 - s0) * f;
+                return [[-(half + shift) * k, (half - shift) * k]];
+              }),
+            });
           }
         }
         return tracks;

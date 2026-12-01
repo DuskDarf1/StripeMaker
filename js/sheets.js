@@ -19,6 +19,7 @@
     const removeButton = document.getElementById("removeSheet");
     const list = document.getElementById("sheetList");
     const empty = document.getElementById("sheetsEmpty");
+    const selectedFields = document.getElementById("selectedSheetFields");
     const status = document.getElementById("sheetStatus");
     const guide = document.getElementById("sheetGuide");
     const scaleEditor = document.getElementById("scaleEditor");
@@ -154,6 +155,7 @@
       rows.forEach(item => item.remove());
       empty.hidden = sheets.length > 0;
       updateSelection();
+      document.dispatchEvent(new CustomEvent("sheetlistchange"));
     }
     function updateSelection() {
       list.querySelectorAll(".headListButton").forEach(button => {
@@ -164,6 +166,7 @@
       removeButton.disabled = !selected;
       scaleButton.disabled = !selected;
       nameInput.disabled = !selected;
+      selectedFields.hidden = !selected;
       if (document.activeElement !== nameInput) nameInput.value = selected?.name ?? "";
     }
 
@@ -222,7 +225,7 @@
       name: sheet.name, inchesPerPixel: sheet.inchesPerPixel, view: sheet.view,
       roads: sheet.roads ?? [], joints: sheet.joints ?? [], gores: sheet.gores ?? [], medians: sheet.medians ?? [],
       autoTapers: Boolean(sheet.autoTapers), intersections: sheet.intersections ?? [], signs: sheet.signs ?? [], matchLines: sheet.matchLines ?? [],
-      markings: sheet.markings ?? [], lines: sheet.lines ?? [], bridges: sheet.bridges ?? [], surfaces: sheet.surfaces ?? [], speedZones: sheet.speedZones ?? [], vehicleSpawns: sheet.vehicleSpawns ?? [], blank: Boolean(sheet.blank),
+      markings: sheet.markings ?? [], lines: sheet.lines ?? [], bridges: sheet.bridges ?? [], surfaces: sheet.surfaces ?? [], speedZones: sheet.speedZones ?? [], vehicleSpawns: sheet.vehicleSpawns ?? [], measurements: sheet.measurements ?? [], blank: Boolean(sheet.blank),
       ...(sheet.projectArchive ? { projectArchive: sheet.projectArchive } : {}),
       ...(sheet.blank ? { width: sheet.width, height: sheet.height } : {}),
     });
@@ -487,12 +490,15 @@
     removeButton.addEventListener("click", () => {
       const index = sheets.indexOf(selected);
       if (index < 0) return;
+      // Removing a sheet is not an undo step, so confirm first (SignalMaker's confirm convention).
+      if (!window.confirm(`Remove “${selected.name}” and everything drawn on it? This can't be undone.`)) return;
       const [removed] = sheets.splice(index, 1);
       if (removed.url) URL.revokeObjectURL(removed.url);
       forget(removed);
       select(sheets[Math.min(index, sheets.length - 1)] ?? null);
       renderList();
       history.rebase();
+      report(`Removed ${removed.name}.`);
     });
     document.getElementById("openSheetGuide").addEventListener("click", () => guide.showModal());
     document.getElementById("closeSheetGuide").addEventListener("click", () => guide.close());
@@ -849,6 +855,32 @@
       }finally{switching=false;workspace.inert=false;}
     }
 
+    // A deleted project's cached context must release its database connection first.
+    async function forgetProject(name){
+      if(name===databaseName)throw Error('Close the project before deleting it.');
+      const context=projectContexts.get(name);if(!context)return;
+      projectContexts.delete(name);
+      for(const sheet of context.sheets)if(sheet.url)URL.revokeObjectURL(sheet.url);
+      try{(await context.database)?.close();}catch{}
+    }
+
+    // Image files dropped on the drawing area become sheets; project JSON files
+    // open as projects. Internal drags (sheet list, handles) carry no files.
+    const hasFiles=event=>[...(event.dataTransfer?.types??[])].includes("Files");
+    let dropDepth=0;
+    workspace.addEventListener("dragenter",event=>{if(!hasFiles(event))return;event.preventDefault();dropDepth++;workspace.classList.add("fileDropTarget");});
+    workspace.addEventListener("dragover",event=>{if(!hasFiles(event))return;event.preventDefault();event.dataTransfer.dropEffect="copy";});
+    workspace.addEventListener("dragleave",event=>{if(!hasFiles(event))return;dropDepth=Math.max(0,dropDepth-1);if(!dropDepth)workspace.classList.remove("fileDropTarget");});
+    workspace.addEventListener("drop",async event=>{
+      if(!hasFiles(event))return;
+      event.preventDefault();dropDepth=0;workspace.classList.remove("fileDropTarget");
+      const files=[...event.dataTransfer.files];
+      const images=files.filter(file=>SUPPORTED.test(file.name)),projects=files.filter(file=>/\.json$/i.test(file.name));
+      if(!images.length&&!projects.length){report("Drop GeoTIFF, JPEG, or PNG images, or a project JSON file.");return;}
+      if(images.length){const before=sheets.length;await addFiles(images);const added=sheets.length-before;if(added)report(added===1?`Added ${sheets.at(-1).name}.`:`Added ${added} sheets.`);}
+      if(projects.length)await window.StripeMaker.projects?.openFiles(projects);
+    });
+
     // Other tools draw on the selected sheet through this API and the sheetview
     // (pan/zoom) and sheetchange (selection or scale) events.
     const overlays = [];
@@ -865,7 +897,7 @@
       select,
       save: scheduleSave,
       snapshot: sheet => { const {projectArchive,...data}=record(sheet);return structuredClone(data); },
-      importProject,activateProject,flush:flushProject,
+      importProject,activateProject,forgetProject,flush:flushProject,
       get initialized() { return initialized; },
       get ready() { return !restoring&&!switching; },
       diagnostics: () => ({ restoring, unrestored: [...unrestored], restoreErrors: structuredClone(restoreErrors) }),
@@ -890,6 +922,7 @@
       actionStatus.textContent = message;
       statusTimeout = setTimeout(() => { actionStatus.textContent = ""; }, 5000);
     }
+    window.StripeMaker.report ??= report;
     const history = window.StripeMaker.history = window.StripeMaker.startHistory({
       sheets: window.StripeMaker.sheets,
       report,
@@ -915,7 +948,7 @@
         const other=sheets.find(s=>s.id===line.peerSheet);
         if(other){other.matchLines=(other.matchLines??[]).filter(l=>l.id!==line.peerId);scheduleSave(other);}
       }
-      Object.assign(selected, { roads: [], joints: [], gores: [], medians: [], intersections: [], signs: [], matchLines: [], markings: [], lines: [], bridges: [], surfaces: [], speedZones: [], vehicleSpawns: [] });
+      Object.assign(selected, { roads: [], joints: [], gores: [], medians: [], intersections: [], signs: [], matchLines: [], markings: [], lines: [], bridges: [], surfaces: [], speedZones: [], vehicleSpawns: [], measurements: [] });
       scheduleSave(selected);
       history.record();
       document.dispatchEvent(new CustomEvent("sheethistory"));

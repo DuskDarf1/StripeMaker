@@ -485,3 +485,55 @@ test('fish-hook arrows (Ohio TC-71.10) and the U-turn and left turn arrow (Caltr
   const t6 = C.geometry({ type: 'uTurnLeft' }, lane), b = C.bounds(t6.parts);
   near(b.y1 - b.y0, 19.06, 0.05, 'Type IX length'); near(b.x1 - b.x0, 7.74, 0.05, 'Type IX width');
 });
+
+test('words and arrows shrink on lanes narrower than 12 ft, never grow', () => {
+  const lane = w => [{ left: -w / 2, right: w / 2 }];
+  const dims = (marking, w) => { const g = C.geometry(marking, lane(w)), b = C.bounds(g.parts); return { width: b.x1 - b.x0, length: g.length, g }; };
+  for (const marking of [{ type: 'word', text: 'LEFT\nONLY', gap: 40 }, { type: 'turnLeft' }, { type: 'throughRight' }, { type: 'twoWayLeft' }, { type: 'through', fishhook: true }]) {
+    const full = dims(marking, 12);
+    for (const w of [14, 20]) {
+      const wide = dims(marking, w);
+      near(wide.width, full.width, 1e-9, `${marking.type} unchanged at ${w} ft`); near(wide.length, full.length, 1e-9, `${marking.type} length at ${w} ft`);
+    }
+    for (const w of [9, 6, 3]) {
+      const small = dims(marking, w);
+      near(small.width, full.width * w / 12, 1e-9, `${marking.type} width at ${w} ft`);
+      near(small.length, full.length * w / 12, 1e-9, `${marking.type} length at ${w} ft`);
+    }
+  }
+  // Message lines keep their pivots in step with the letters.
+  const units = dims({ type: 'word', text: 'LEFT\nONLY', gap: 40 }, 6).g.parts.map(p => p.unit);
+  near(Math.max(...units), (8 + 40 + 4) / 2, 1e-9, 'second line pivot');
+  // A composed arrow already fitted to its lane isn't shrunk twice.
+  const lr = dims({ type: 'leftRight' }, 9), lrFull = dims({ type: 'leftRight' }, 12);
+  assert(lr.width <= 9 && lr.width >= Math.min(lrFull.width * 9 / 12, 8) - 1e-9, `left-right arrow ${lr.width}`);
+  // Other symbols keep their size.
+  near(dims({ type: 'diamond' }, 6).length, dims({ type: 'diamond' }, 12).length, 1e-9, 'diamond unchanged');
+});
+
+test('contrast width and alternative black-white-black contrast', () => {
+  const stroke = m => C.build(m).parts.find(p => p.contrast).stroke;
+  assert.equal(stroke({ type: 'through', contrast: 'border', contrastWidth: 3 }), 6 * IN, 'own width: 3" each side');
+  assert.equal(stroke({ type: 'through', contrast: 'alternative' }), 3 * IN, 'alternative: 1.5" each side');
+  assert.equal(C.build({ type: 'through', contrast: 'alternative' }).parts.find(p => p.contrast).join, 'miter', 'square corners');
+  assert.equal(C.build({ type: 'through', contrast: 'border' }).parts.find(p => p.contrast).join, undefined, 'border keeps round corners');
+  assert.equal(stroke({ type: 'through', contrast: 'alternative', contrastWidth: 2 }), 4 * IN);
+  assert.equal(stroke({ type: 'through', contrast: 'border', contrastWidth: 99 }), 2 * C.CONTRAST_WIDTH.max * IN, 'clamped');
+  // Block margin follows the width.
+  const plain = C.build({ type: 'through' }), wide = C.build({ type: 'through', contrast: 'block', contrastWidth: 4 });
+  const pb = C.bounds(plain.parts), bb = C.bounds(wide.parts.filter(p => p.contrast));
+  near(pb.x0 - bb.x0, 4 * IN, 1e-9, 'block margin');
+  // Stop lines: black on both long sides at the width (default 4", alternative 1.5").
+  const lane = [{ left: -6, right: 6 }];
+  const sides = m => { const g = C.build(m, lane), w = C.bounds(g.parts.filter(p => !p.contrast)), b = C.bounds(g.parts.filter(p => p.contrast)); return [w.y0 - b.y0, b.x0 - w.x0]; };
+  near(sides({ type: 'stopLine', contrast: 'border' })[0], 4 * IN, 1e-9, 'stop line default');
+  near(sides({ type: 'stopLine', contrast: 'alternative' })[0], 1.5 * IN, 1e-9, 'stop line alternative');
+  near(sides({ type: 'stopLine', contrast: 'border', contrastWidth: 6 })[0], 6 * IN, 1e-9, 'stop line own width');
+  near(sides({ type: 'stopLine', contrast: 'alternative' })[1], 0, 1e-9, 'no black past the ends');
+  // Alternative yield triangles are outlined rather than blocked.
+  const yields = C.build({ type: 'yieldLine', contrast: 'alternative' }, lane).parts.filter(p => p.contrast);
+  assert(yields.every(p => p.stroke === 3 * IN));
+  // Crosswalk bars and lines take the width too.
+  const walk = w => { const g = C.crosswalk({ type: 'crosswalkSpecial', contrast: 'border', contrastWidth: w, width: 10 }, { x: 0, y: 0 }, { x: 0, y: 12 }); return C.bounds(g.parts.filter(p => p.contrast)); };
+  assert(walk(1).x1 - walk(1).x0 < walk(6).x1 - walk(6).x0);
+});

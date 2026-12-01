@@ -4,7 +4,11 @@
    Patterns follow FDOT Standard Plans Index 711-001 (FY 2025-26) sheet 2,
    "Pavement Marking Lines", with its contrast variants ("10'-30' Skip Line With
    Contrast Markings", "Dotted Line With Alternating Contrast Markings",
-   "Longitudinal Solid Lane Line With Contrast Markings"), and the MUTCD 11th
+   "Longitudinal Solid Lane Line With Contrast Markings"), the alternative
+   black-white-black contrast (`contrast: 'alternative'`, CFX 2026 Sign &
+   Pavement Marking Design Details sheets 40-42 "9" contrast black/white" and
+   sheet 46 note 1: the white bordered longitudinally on both sides with
+   1 1/2" black), and the MUTCD 11th
    Edition where FDOT has no detail. Widths are inches, dashes feet; offsets are
    inches right of the line's center (right of travel), to the center of each
    stripe (711-001: dimensions are to the centerline of markings). */
@@ -58,10 +62,15 @@
       return { offset: s.offset, width: style.widths ? (style.widths.includes(line.width) ? line.width : style.widths[0]) : s.width,
         color, dash: dash ? { on: dash.on, off: dash.off, start: 0 } : null };
     });
-    // Black contrast goes with white lane lines, not edge lines (FDOT Design
-    // Manual 230.3.1.1-230.3.1.2; 711-001 sheet 2).
+    // Black contrast goes with lane lines, not edge lines (FDOT Design
+    // Manual 230.3.1.1-230.3.1.2; 711-001 sheet 2). FDOT shows it on white
+    // lines; yellow lines (centerlines, double yellow) take it too at the
+    // user's request, in the same patterns.
     if (!line.contrast || !contrastable(line) || edge) return out;
     const black = [];
+    // Alternative contrast: black along both sides of every stripe and dash,
+    // in step with the white (no trailing black block).
+    if (line.contrast === 'alternative') return [...out.map(s => ({ ...s, width: s.width + 2 * CONTRAST_SIDE, color: BLACK })), ...out];
     for (const s of out) {
       if (!s.dash) black.push({ ...s, width: s.width + 2 * CONTRAST_SIDE, color: BLACK });
       else if (style.dot) {
@@ -79,7 +88,7 @@
   }
   function contrastable(line) {
     const style = find(line.style);
-    return Boolean(style?.stripes.length) && (style.colors.includes(line.color) ? line.color : style.colors[0]) === 'white';
+    return Boolean(style?.stripes.length) && ['white', 'yellow'].includes(style.colors.includes(line.color) ? line.color : style.colors[0]);
   }
   // Total width (inches) a line covers, for picking and previews.
   function span(line) {

@@ -34,11 +34,13 @@ test('contrast variants (sheet 2)', () => {
   // 3'-9' dotted: 3' white, 3' black, 6' gap, 3' white, 9' gap (period 24').
   const dotted = dash('dottedInterchange', { contrast: true });
   assert.deepEqual(dotted.map(s => [s.color, s.dash.on, s.dash.off, s.dash.start]), [['#000000', 3, 21, 3], ['#ffffff', 3, 9, 0]]);
-  // Not on edge lines, and only white lines take contrast.
+  // Not on edge lines; white and yellow lines take contrast.
   assert.equal(dash('solid', { contrast: true }).length, 2);
   assert.equal(S.stripes({ style: 'solid', color: 'white', contrast: true }, { edge: true }).length, 1);
-  assert.equal(S.stripes({ style: 'solid', color: 'yellow', contrast: true }).length, 1);
-  assert.equal(S.contrastable({ style: 'doubleSolid', color: 'yellow' }), false);
+  assert.deepEqual(S.stripes({ style: 'solid', color: 'yellow', contrast: true }).map(s => [s.width, s.color]), [[9, '#000000'], [6, '#ffc72c']]);
+  assert.equal(S.contrastable({ style: 'doubleSolid', color: 'yellow' }), true);
+  assert.equal(S.stripes({ style: 'doubleSolid', color: 'yellow', contrast: 'alternative' }).length, 4, 'black under both yellow lines');
+  assert.equal(S.contrastable({ style: 'none', color: 'white' }), false);
 });
 
 test('dash phase follows distance along the chained line', () => {
@@ -47,4 +49,14 @@ test('dash phase follows distance along the chained line', () => {
   assert.equal(d.offset, 10 * 6);   // 50 ft along a 40 ft cycle is 10 ft in
   assert.equal(S.dashAttributes({ on: 10, off: 30, start: 10 }, 0, 1).offset, 30);
   assert.equal(S.dashAttributes(null, 0, 1), null);
+});
+
+test('alternative contrast: black along both sides of every dash', () => {
+  const skip = S.stripes({ style: 'skip', color: 'white', contrast: 'alternative' });
+  assert.deepEqual(skip.map(s => [s.width, s.color, s.dash.on, s.dash.off, s.dash.start]), [[9, '#000000', 10, 30, 0], [6, '#ffffff', 10, 30, 0]]);
+  const dots = S.stripes({ style: 'dottedGuide', color: 'white', contrast: 'alternative' });
+  assert.deepEqual(dots.map(s => [s.width, s.dash.on, s.dash.off]), [[9, 2, 4], [6, 2, 4]]);
+  const solid = S.stripes({ style: 'channelizing', color: 'white', width: 8, contrast: 'alternative' });
+  assert.deepEqual(solid.map(s => s.width), [11, 8], '8" white, 11" total');
+  assert.equal(S.stripes({ style: 'skip', color: 'white', contrast: 'alternative' }, { edge: true }).length, 1, 'edge lines still get none');
 });

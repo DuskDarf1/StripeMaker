@@ -9,20 +9,20 @@
   <script src="js/vendor/geotiff.js"></script>
   <script src="js/select-picker.js"></script>
   <script src="js/picker-favorites.js"></script>
-  <script src="js/history.js?v=projects-1"></script>
-  <script src="js/settings.js?v=pavement-darkness-1"></script>
-  <script src="js/shortcuts.js?v=recenter-1"></script>
-  <script src="js/projects.js"></script>
-  <script src="js/sheets.js?v=recenter-1"></script>
-  <script src="js/road-widths.js?v=centerline-transition-1"></script>
+  <script src="js/history.js?v=measure-1"></script>
+  <script src="js/settings.js?v=measure-1"></script>
+  <script src="js/shortcuts.js?v=measure-1"></script>
+  <script src="js/projects.js?v=projects-tab-1"></script>
+  <script src="js/sheets.js?v=measure-1"></script>
+  <script src="js/road-widths.js?v=linear-link-1"></script>
   <script src="js/marking-trim.js"></script>
-  <script src="js/line-styles.js"></script>
+  <script src="js/line-styles.js?v=yellow-contrast-1"></script>
   <script src="js/item-transform.js"></script>
-  <script src="js/longitudinal.js?v=default-lines-1"></script>
+  <script src="js/longitudinal.js?v=measure-1"></script>
   <script src="js/curve-links.js"></script>
   <script src="js/circular-arc.js?v=curved-host-arc-joins-1"></script>
   <script src="js/clothoid.js"></script>
-  <script src="js/elements.js?v=sidewalks-3"></script>
+  <script src="js/elements.js?v=surfaces-2"></script>
   <script src="js/levels.js"></script>
   <script src="js/simulator-lane-changes.js"></script>
   <script src="js/simulator-routing.js"></script>
@@ -42,14 +42,14 @@
   <script src="js/signal-assets/signal-renderer.js"></script>
   <script src="js/signal-head-editor.js"></script>
   <script src="js/signal-editor.js?v=road-signals-1"></script>
-  <script src="js/intersection-geometry.js?v=median-padding-1"></script>
+  <script src="js/intersection-geometry.js?v=side-curves-3"></script>
   <script src="js/roundabout-geometry.js?v=mouth-island-1"></script>
-  <script src="js/intersections.js?v=sidewalks-3"></script>
+  <script src="js/intersections.js?v=surfaces-2"></script>
   <script src="js/sign-designs.js?v=state-guide-2"></script>
   <script src="js/sign-layout.js?v=assembly-cells-1"></script>
   <script src="fonts/osifont-outlines.js"></script>
   <script src="js/engineering-text.js"></script>
-  <script src="js/signs.js?v=route-number-1"></script>
+  <script src="js/signs.js?v=sign-tips-merge-1"></script>
   <script src="js/match-lines.js"></script>
   <script src="assets/markings/symbols.js"></script>
   <script src="assets/markings/font.js"></script>
@@ -57,21 +57,22 @@
   <script src="assets/markings/bike.js"></script>
   <script src="assets/markings/ohio.js?v=fishhook-3"></script>
   <script src="assets/markings/caltrans.js?v=fishhook-4"></script>
-  <script src="js/marking-catalog.js?v=fishhook-4"></script>
-  <script src="js/markings.js?v=sidewalks-1"></script>
-  <script src="js/surfaces.js"></script>
-  <script src="js/download.js?v=gore-road-clips-1"></script>
-  <script src="js/project-json.js?v=sidewalks-1"></script>
-  <script src="js/selection.js?v=default-lines-1"></script>
-  <script src="js/main.js"></script>
-  <script src="js/action-instructions.js"></script>
+  <script src="js/marking-catalog.js?v=surfaces-2"></script>
+  <script src="js/markings.js?v=surfaces-2"></script>
+  <script src="js/surfaces.js?v=surfaces-2"></script>
+  <script src="js/download.js?v=miter-1"></script>
+  <script src="js/project-json.js?v=measure-1"></script>
+  <script src="js/selection.js?v=surfaces-2"></script>
+  <script src="js/measure.js?v=measure-3"></script>
+  <script src="js/main.js?v=projects-tab-1"></script>
+  <script src="js/action-instructions.js?v=measure-1"></script>
   <script src="js/help.js"></script>
   <link href="css/page.css" rel="stylesheet" />
   <link href="css/form.css" rel="stylesheet" />
-  <link href="css/menus.css?v=sidewalks-stacking-1" rel="stylesheet" />
-  <link href="css/signs.css" rel="stylesheet" />
+  <link href="css/menus.css?v=merge-pr1-1" rel="stylesheet" />
+  <link href="css/signs.css?v=sign-tips-merge-1" rel="stylesheet" />
   <link href="css/signals.css" rel="stylesheet" />
-  <link href="css/markings.css" rel="stylesheet" />
+  <link href="css/markings.css?v=measure-3" rel="stylesheet" />
   <link href="css/select-picker.css" rel="stylesheet" />
   <link href="css/picker-favorites.css" rel="stylesheet" />
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0" rel="stylesheet" />
@@ -147,7 +148,7 @@
         </div>
         <div class="fieldRow roadOnly">
           <label for="roadLaneWidth">Lane width (ft)</label>
-          <input id="roadLaneWidth" type="number" min="8" max="50" step="0.5" value="12" />
+          <input id="roadLaneWidth" type="number" min="1" max="50" step="0.5" value="12" />
         </div>
         <div class="fieldRow roadOnly">
           <label for="roadShoulderLeft">Left shoulder (ft)</label>
@@ -157,6 +158,7 @@
           <label for="roadShoulderRight">Right shoulder (ft)</label>
           <input id="roadShoulderRight" type="number" min="0" max="30" step="0.5" value="0" />
         </div>
+        <div class="fieldRow roadOnly"><label for="roadPavement">Pavement</label><select id="roadPavement"><option value="asphalt">Asphalt</option><option value="concrete">Concrete</option></select></div>
         <div id="roadShoulderSurfaceRow" class="fieldRow roadOnly" hidden>
           <label for="roadShoulderSurface">Shoulder surface</label>
           <select id="roadShoulderSurface"><option value="asphalt">Asphalt (lighter)</option><option value="concrete">Concrete</option></select>
@@ -198,6 +200,8 @@
         </div>
         <div class="fieldRow roadOnly"><label for="keepWidthAtJoins">Keep lanes wide through turns</label><input id="keepWidthAtJoins" type="checkbox" aria-describedby="keepWidthAtJoinsHint" /></div>
         <p id="keepWidthAtJoinsHint" class="fieldHint roadOnly">Keep the full driveway width through the curve, right up to the main road’s edge.</p>
+        <div class="fieldRow roadOnly"><label for="noBikeLanes">No bike lanes</label><input id="noBikeLanes" type="checkbox" aria-describedby="noBikeLanesHint" /></div>
+        <p id="noBikeLanesHint" class="fieldHint roadOnly">Keep this road's lanes as travel lanes where it joins a bike lane, instead of carrying the bike lane on.</p>
         <div class="fieldRow roadOnly"><label for="perLaneWidths">Per Lane widths</label><input id="perLaneWidths" type="checkbox" /></div>
         <p id="perLaneWidthsHint" class="fieldHint roadOnly" hidden>Select a lane node to adjust its widths.</p>
         <div id="laneFields" hidden class="roadOnly">
@@ -219,9 +223,9 @@
 
 
           <div id="laneWidthFields" hidden>
-          <div class="fieldRow"><label for="selectedLaneWidth">Lane width (ft)</label><input id="selectedLaneWidth" type="number" min="8" max="50" step="0.5" value="12" /></div>
-          <div class="fieldRow"><label for="laneStartWidth">Start width (ft)</label><input id="laneStartWidth" type="number" min="8" max="50" step="0.5" value="12" /></div>
-          <div class="fieldRow"><label for="laneEndWidth">End width (ft)</label><input id="laneEndWidth" type="number" min="8" max="50" step="0.5" value="12" /></div>
+          <div class="fieldRow"><label for="selectedLaneWidth">Lane width (ft)</label><input id="selectedLaneWidth" type="number" min="1" max="50" step="0.5" value="12" /></div>
+          <div class="fieldRow"><label for="laneStartWidth">Start width (ft)</label><input id="laneStartWidth" type="number" min="1" max="50" step="0.5" value="12" /></div>
+          <div class="fieldRow"><label for="laneEndWidth">End width (ft)</label><input id="laneEndWidth" type="number" min="1" max="50" step="0.5" value="12" /></div>
           <p class="fieldHint">Select a lane node to edit its lane. Start and end widths affect only this road.</p>
           </div>
           <div class="fieldRow">
@@ -350,6 +354,8 @@
           <div id="lineWidthRow" class="fieldRow" hidden><label for="lineWidth">Width</label><select id="lineWidth"><option value="8">8 in</option><option value="12">12 in</option><option value="18">18 in</option></select></div>
           <div id="lineSideRow" class="fieldRow" hidden><label for="lineSide">Solid line</label><select id="lineSide"><option value="left">On the left</option><option value="right">On the right</option></select></div>
           <div class="fieldRow"><label for="lineContrast">High contrast</label><input id="lineContrast" type="checkbox" aria-describedby="lineContrastHint" /></div>
+          <div id="lineContrastAltRow" class="fieldRow" hidden><label for="lineContrastAlt">Alternative contrast</label><input id="lineContrastAlt" type="checkbox" aria-describedby="lineContrastAltHint" /></div>
+          <p id="lineContrastAltHint" class="fieldHint" hidden>Black along both sides of the white, dashes included.</p>
           <div id="customLineFields" hidden><div class="headActions"><button id="uploadCustomLine" type="button">Upload Image</button></div><input id="customLineFile" type="file" accept="image/*,.svg" aria-label="Upload custom longitudinal marking image" hidden /><div id="customLineImageFields" hidden><p id="customLineImageName" class="fieldHint"></p><div class="fieldRow"><label for="customLineImageWidth">Width (in)</label><input id="customLineImageWidth" type="number" min="0.1" max="1200" step="0.1" value="6" /></div><div class="fieldRow"><label for="customLineImageLength">Image length (ft)</label><input id="customLineImageLength" type="number" min="0.1" max="1000" step="0.1" value="10" /></div><div class="fieldRow"><label for="customLineLoop">Loop every (ft)</label><input id="customLineLoop" type="number" min="0.1" max="1000" step="0.1" value="10" /></div><p class="fieldHint">The top of the image is the start. At the loop point it starts again; a point past the image leaves a gap.</p></div><img id="customLinePreview" alt="Preview of custom lane line" /></div>
           <p id="lineContrastHint" class="fieldHint"></p>
           <p class="signInstructions">Lines through an intersection follow its movements: draw them in the intersection first, then mark their edges (shown dashed here).</p>
@@ -422,6 +428,15 @@
           </div>
           <div class="fieldRow"><label for="markingContrast">High contrast</label><input id="markingContrast" type="checkbox" /></div>
           <div id="markingContrastStyleRow" class="fieldRow" hidden><label for="markingContrastStyle">Contrast style</label><select id="markingContrastStyle"><option value="border">Border</option><option value="block">Block</option></select></div>
+          <div id="markingContrastAltRow" class="fieldRow" hidden><label for="markingContrastAlt">Alternative contrast</label><input id="markingContrastAlt" type="checkbox" aria-describedby="markingContrastAltHint" /></div>
+          <p id="markingContrastAltHint" class="fieldHint" hidden>Black along both sides of the white, with square corners, the same at any speed.</p>
+          <div id="markingContrastWidthRow" class="fieldRow" hidden>
+            <label for="markingContrastWidth">Contrast width (in)</label>
+            <div class="dimensionInputs">
+              <input id="markingContrastWidth" type="range" min="0.5" max="12" step="0.5" value="1.5" />
+              <input id="markingContrastWidthValue" type="number" min="0.5" max="12" step="0.5" value="1.5" aria-label="Contrast width in inches" />
+            </div>
+          </div>
           <div id="markingRepeatFields" hidden>
             <hr />
             <h3>Repeat</h3>
@@ -435,7 +450,7 @@
             <div id="markingRepeatLengthRow" class="fieldRow"><label for="markingRepeatLength">Range (ft)</label><input id="markingRepeatLength" type="number" min="0" step="5" value="0" /></div>
             <p id="markingRepeatHint" class="fieldHint"></p>
           </div>
-          <p class="signInstructions">Hover over a lane to preview, then click to add. Hold Shift for all lanes in that direction. Drag a marking to move it.</p>
+          <p class="signInstructions" id="markingInstructions">Hover over a lane to preview, then click to add. Hold Shift for all lanes in that direction. Drag a marking to move it.</p>
         </div>
       </div>
     </section>
@@ -460,22 +475,23 @@
       <div class="editorContent">
         <div class="headActions"><button type="button" id="addSign" aria-pressed="false">Add Sign</button><button type="button" id="uploadSign">Upload Sign</button><button type="button" id="addText">Add Text</button><button type="button" id="deleteSign" disabled>Delete</button></div>
         <p id="signStatus" class="elementsHint" role="status"></p>
-        <button type="button" id="openAssemblyEditor">Assembly Editor</button>
-        <div id="textElementFields" hidden><div class="fieldRow"><label for="signText">Text</label><textarea id="signText" rows="3" maxlength="2000">TEXT</textarea></div><p class="fieldHint">Place the arrow tip, then the text.</p></div>
+        <div class="headActions"><button type="button" id="openAssemblyEditor">Assembly Editor</button><button type="button" id="copySignImage" title="Copy this sign, with its assembly, to the clipboard as a transparent PNG">Copy as PNG</button></div>
+        <div id="textElementFields" hidden><div class="fieldRow"><label for="signText">Text</label><textarea id="signText" rows="3" maxlength="2000">TEXT</textarea></div><p class="fieldHint">Place the arrow tip and the text.</p></div>
         <div id="signDetailsHome"><button type="button" id="chooseSign">Choose Sign</button>
         <div id="signCurrent"><img id="signPreview" alt="" hidden /><p id="signName">Loading signs…</p></div>
         <div id="signLegendFields"></div></div>
         <div class="fieldRow"><label for="signSize">Callout size (%)</label><input id="signSize" type="number" min="25" max="2000" step="5" value="100" /></div>
         <div class="fieldRow"><label for="signRotation">Face rotation (°)</label><div class="dimensionInputs"><input id="signRotation" type="range" min="0" max="360" step="1" value="0" /><input id="signRotationValue" type="number" min="0" max="360" step="1" value="0" aria-label="Face rotation in degrees" /></div></div>
-        <div class="fieldRow"><label for="signArrowRotation">Arrowhead rotation (°)</label><div class="dimensionInputs"><input id="signArrowRotation" type="range" min="0" max="360" step="1" value="0" /><input id="signArrowRotationValue" type="number" min="0" max="360" step="1" value="0" aria-label="Arrowhead rotation in degrees" /></div></div>
-        <p class="signInstructions">Click the arrow tip location, then place the sign or text. Drag either end to move it. The two rotation handles turn the face and arrowhead independently.</p>
+        <div class="headActions"><button type="button" id="addSignArrow" aria-pressed="false" disabled>Add Arrow</button><button type="button" id="removeSignArrow" disabled>Remove Arrow</button></div>
+        <div class="fieldRow"><label for="signArrowRotation" id="signArrowLabel">Arrowhead rotation (°)</label><div class="dimensionInputs"><input id="signArrowRotation" type="range" min="0" max="360" step="1" value="0" /><input id="signArrowRotationValue" type="number" min="0" max="360" step="1" value="0" aria-label="Arrowhead rotation in degrees" /></div></div>
+        <p class="signInstructions">Click the arrow tip location, then place the sign or text (Settings › Place sign face first swaps the order). Drag either end to move it. The rotation handles turn the face and each arrowhead independently. Add Arrow points the same sign at more places; click an arrow tip to choose it, and Delete removes that arrow.</p>
         <p id="signCatalogHelp" class="signInstructions">Search official names, codes, and published variants. Paste an image to use it as a sign. Add signs to an assembly and arrange them by row and column.</p>
       </div>
     </section>
     <section id="signAssemblyEditor" class="editor" aria-labelledby="signAssemblyTitle" hidden>
       <div class="editorBar"><h2 id="signAssemblyTitle" class="editorTitle" tabindex="-1">Assembly Editor</h2></div>
       <div class="editorContent">
-        <button type="button" id="closeAssemblyEditor">Back to Signs</button>
+        <div class="headActions"><button type="button" id="closeAssemblyEditor">Back to Signs</button><button type="button" id="copyAssemblyImage" title="Copy the whole assembly to the clipboard as a transparent PNG">Copy as PNG</button></div>
         <p class="signInstructions">Click + to choose a sign for that cell. Drag signs to move them, swap positions, or drop on Remove. Use Alignment to position a sign within its cell.</p>
         <div id="assemblyGrid" aria-label="Sign assembly"></div>
         <div class="headActions"><button type="button" id="duplicateAssemblySign">Duplicate</button><button type="button" id="assemblyRemoveDrop">Remove</button></div>
@@ -617,6 +633,27 @@
       </div>
     </section>
 
+    <section id="measureEditor" class="editor" aria-labelledby="measureTitle" hidden>
+      <div class="editorBar">
+        <h2 id="measureTitle" class="editorTitle" tabindex="-1">
+          <span class="material-symbols-outlined" aria-hidden="true">straighten</span>
+          Measure
+        </h2>
+      </div>
+      <div class="editorContent">
+        <p id="measureStatus" class="elementsHint" aria-live="polite"></p>
+        <p id="measureReadout" class="measureReadout" aria-live="polite"></p>
+        <div class="fieldRow"><label for="measureUnit">Unit</label><select id="measureUnit">
+          <option value="ft">Feet (ft)</option><option value="ft-in">Feet and inches</option><option value="in">Inches (in)</option><option value="yd">Yards (yd)</option><option value="mi">Miles (mi)</option><option value="m">Meters (m)</option><option value="km">Kilometers (km)</option>
+        </select></div>
+        <div class="headActions">
+          <button type="button" id="removeMeasure" aria-keyshortcuts="Delete" disabled>Remove</button>
+          <button type="button" id="removeAllMeasures" disabled>Remove All</button>
+        </div>
+        <p class="signInstructions">Points snap to road edges and lane lines. Hold Shift for 45° steps. Click a measurement's label to select it, then drag its ends. Measurements stay on the sheet; hide them in Settings.</p>
+      </div>
+    </section>
+
     <section id="scaleEditor" class="editor" aria-labelledby="scaleTitle" hidden>
       <div class="editorBar">
         <h2 id="scaleTitle" class="editorTitle">
@@ -706,6 +743,10 @@
       <input id="signArrowWeight" type="range" min="1" max="400" step="1" value="100" />
       <input id="signArrowWeightValue" type="number" min="1" max="400" step="1" value="100" aria-label="Sign arrow thickness in percent" />
     </div>
+    <div class="fieldRow"><label for="signFaceFirst">Place sign face first</label><input id="signFaceFirst" type="checkbox" aria-describedby="signFaceFirstHint" /></div>
+    <p id="signFaceFirstHint" class="fieldHint">Add Sign and Add Text take the face location first, then the arrow tip.</p>
+    <div class="fieldRow"><label for="showMeasurements">Show measurements</label><input id="showMeasurements" type="checkbox" checked aria-describedby="showMeasurementsHint" /></div>
+    <p id="showMeasurementsHint" class="fieldHint">Measurements stay on the sheets until removed. They always show while Measure is open and never print in downloads.</p>
     <label for="hideLevelsAbove" class="downloadLabel">Hide levels above</label>
     <select id="hideLevelsAbove" aria-describedby="hideLevelsAboveHint">
       <option value="0">Show all levels</option>
@@ -732,33 +773,54 @@
     </details>
   </section>
 
+  <section id="projectsMenu" class="headsMenu" aria-labelledby="projectsTitle" hidden>
+    <div class="headPopoverHeader">
+      <h2 id="projectsTitle">Projects</h2>
+      <span class="headPopoverHint">Saved in this browser</span>
+    </div>
+    <div class="headActions">
+      <button type="button" id="newProject">New Project</button>
+      <button type="button" id="openProject">Open JSON</button>
+      <button type="button" id="duplicateProject">Duplicate</button>
+    </div>
+    <input id="openProjectFile" type="file" accept=".json,application/json" multiple hidden aria-label="Open project JSON files" />
+    <ul id="projectList" class="projectList" aria-label="Open projects"></ul>
+    <div class="fieldRow"><label for="projectName">Name:</label><input id="projectName" maxlength="80" autocomplete="off" /></div>
+    <div class="headActions">
+      <button type="button" id="projectExport">Export JSON</button>
+      <button type="button" id="importProject">Add Sheets from JSON</button>
+      <button type="button" id="closeProject">Close Project</button>
+    </div>
+    <input id="projectFile" type="file" accept=".json,application/json" hidden aria-label="Add sheets from project JSON" />
+    <div class="fieldRow"><label for="projectImportSettings">Use app settings from files</label><input id="projectImportSettings" type="checkbox" /></div>
+    <p id="projectStatus" role="status" aria-live="polite"></p>
+    <p id="projectImportStatus" role="status" aria-live="polite"></p>
+    <div id="closedProjects" hidden>
+      <span>Closed projects</span>
+      <ul id="closedProjectList" class="projectList" aria-label="Closed projects"></ul>
+    </div>
+    <p class="headPopoverHint">Click a project to switch to it. Closing keeps a project here to reopen later. Export JSON for a copy you can move or share.</p>
+  </section>
+
   <section id="sheetsMenu" class="headsMenu" aria-labelledby="sheetsTitle" hidden>
     <div class="headPopoverHeader">
       <h2 id="sheetsTitle">Sheets</h2>
-      <span class="headPopoverHint">GeoTIFF, JPEG, PNG</span>
+      <span id="sheetsProject" class="headPopoverHint"></span>
     </div>
-    <div class="fieldRow"><label for="projectSelect">Project</label><select id="projectSelect" aria-label="Open project"></select></div>
-    <div class="headActions"><button type="button" id="newProject">New Project</button><button type="button" id="openProject">Open Project JSON</button><button type="button" id="closeProject">Close Project</button></div>
-    <input id="openProjectFile" type="file" accept=".json,application/json" multiple hidden aria-label="Open project JSON files" />
-    <div class="fieldRow"><label for="projectName">Project name</label><input id="projectName" maxlength="80" /></div>
-    <div class="fieldRow" id="closedProjectsRow" hidden><label for="closedProjectSelect">Reopen</label><select id="closedProjectSelect"></select></div>
-    <p class="headPopoverHint">Projects save in this browser. Closing keeps a project available under Reopen. Export JSON for a portable copy.</p>
-    <p id="projectStatus" role="status" aria-live="polite"></p>
     <div class="headActions">
       <button type="button" id="uploadSheet">Upload Sheet</button>
       <button type="button" id="blankSheet">New Blank Sheet</button>
-      <button type="button" id="setScale" disabled>Set Scale</button>
-      <button type="button" id="removeSheet" disabled>Remove</button>
     </div>
-    <div class="headActions"><button type="button" id="importProject">Import Project JSON</button></div>
-    <input id="projectFile" type="file" accept=".json,application/json" hidden aria-label="Import project JSON" />
-    <div class="fieldRow"><label for="projectImportSettings">Use imported app settings</label><input id="projectImportSettings" type="checkbox" /></div>
-    <p class="headPopoverHint">Imports sheets into the current project. Use Open Project JSON to keep a separate set of sheets.</p>
-    <p id="projectImportStatus" role="status" aria-live="polite"></p>
     <input id="sheetFile" type="file" accept=".tif,.tiff,.jpg,.jpeg,.png,image/tiff,image/jpeg,image/png" multiple hidden aria-label="Upload sheet images" />
-    <p id="sheetsEmpty">No sheets yet.</p>
+    <p id="sheetsEmpty">No sheets yet. Upload a GeoTIFF, JPEG, or PNG, or drop image files onto the drawing area.</p>
     <ul id="sheetList" aria-label="Sheets"></ul>
-    <div class="fieldRow"><label for="sheetName">Name:</label><input id="sheetName" maxlength="80" disabled /></div>
+    <div id="selectedSheetFields">
+      <div class="fieldRow"><label for="sheetName">Name:</label><input id="sheetName" maxlength="80" autocomplete="off" disabled /></div>
+      <div class="headActions">
+        <button type="button" id="setScale" disabled>Set Scale</button>
+        <button type="button" id="removeSheet" disabled>Remove Sheet</button>
+      </div>
+    </div>
     <p id="sheetStatus" role="status" aria-live="polite"></p>
     <div class="headActions">
       <button type="button" id="openSheetGuide">
@@ -776,6 +838,12 @@
   </section>
 
   <nav id="configBar" aria-label="StripeMaker tools">
+    <button type="button" class="configOption" data-editor="projectsMenu"
+      aria-label="Projects" aria-controls="projectsMenu" aria-expanded="false" title="Projects">
+      <span class="material-symbols-outlined" aria-hidden="true">folder</span>
+      <span class="configLabel">Projects</span>
+      <span class="material-symbols-outlined dropdownIcon" aria-hidden="true">expand_more</span>
+    </button>
     <button type="button" class="configOption" data-editor="sheetsMenu"
       aria-label="Sheets" aria-controls="sheetsMenu" aria-expanded="false" title="Sheets">
       <span class="material-symbols-outlined" aria-hidden="true">layers</span>
@@ -816,6 +884,10 @@
     <button type="button" id="select" class="configOption" data-editor="selectEditor"
       aria-label="Select" aria-controls="selectEditor" aria-expanded="false" title="Select">
       <span class="material-symbols-outlined" aria-hidden="true">arrow_selector_tool</span>
+    </button>
+    <button type="button" id="measure" class="configOption" data-editor="measureEditor"
+      aria-label="Measure" aria-controls="measureEditor" aria-expanded="false" title="Measure">
+      <span class="material-symbols-outlined" aria-hidden="true">straighten</span>
     </button>
     <button type="button" id="download" class="configOption" data-editor="downloadMenu"
       aria-label="Download" aria-controls="downloadMenu" aria-expanded="false" title="Download">

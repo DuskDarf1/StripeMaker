@@ -5,7 +5,7 @@
   const Signals=typeof module!=='undefined'?require('./simulator-signals.js'):globalThis.StripeMaker.simulatorSignals;
   const IntersectionGeometry=typeof module!=='undefined'?require('./intersection-geometry.js'):globalThis.StripeMaker.intersectionGeometry;
   const FORMAT='StripeMakerProject', VERSION=1;
-  const COLLECTIONS=['roads','joints','gores','medians','intersections','signs','markings','lines','bridges','surfaces','speedZones','vehicleSpawns','matchLines'];
+  const COLLECTIONS=['roads','joints','gores','medians','intersections','signs','markings','lines','bridges','surfaces','speedZones','vehicleSpawns','matchLines','measurements'];
   const DATA_KEYS=new Set(['name','inchesPerPixel','view','autoTapers','blank','width','height',...COLLECTIONS]);
   const RUNTIME_KEYS=new Set(['content','file','url','roadLayer','id','projectArchive']);
   const pick=(value,predicate)=>Object.fromEntries(Object.entries(value).filter(([key])=>predicate(key)));
@@ -54,7 +54,7 @@
         if(Volumes.mode(spawn)==='total'&&Volumes.rate(spawn)>600+1e-9)fail('Destination volumes exceed the entrance output limit.');
       }
       if(d.speedZones!=null&&(!Array.isArray(d.speedZones)||d.speedZones.some(z=>!object(z)||typeof z.id!=='string'||!id(z.road)||!finite(z.from)||!finite(z.to)||z.from<0||z.to>1||z.from>=z.to||!finite(z.mph)||z.mph<0||z.mph>999)))fail('Invalid speed zones.');
-      for(const key of COLLECTIONS)if(!(['vehicleSpawns','speedZones','matchLines'].includes(key)&&d[key]==null)&&(!Array.isArray(d[key])||d[key].some(item=>!object(item))))fail('Invalid '+key+' collection.');
+      for(const key of COLLECTIONS)if(!(['vehicleSpawns','speedZones','matchLines','measurements'].includes(key)&&d[key]==null)&&(!Array.isArray(d[key])||d[key].some(item=>!object(item))))fail('Invalid '+key+' collection.');
       const matchIds=new Set();
       for(const line of d.matchLines??[]){
         if(typeof line.id!=='string'||!line.id||matchIds.has(line.id)||typeof line.name!=='string'||!['x','y','angle','width'].every(k=>finite(line[k]))||line.width<=0||line.peerSheet!=null&&!id(line.peerSheet)||typeof line.peerId!=='string'||!Array.isArray(line.roads)||line.roads.some(r=>!object(r)||!id(r.road)||![0,1].includes(r.e)))fail('Invalid match line.');
@@ -63,6 +63,7 @@
       for(const sign of d.signs){
         if(sign.text!=null&&(typeof sign.text!=='string'||sign.text.length>2000))fail('Invalid text element.');
         if(sign.arrowRotation!=null&&!finite(sign.arrowRotation))fail('Invalid arrowhead rotation.');
+        if(sign.arrows!=null&&(!Array.isArray(sign.arrows)||sign.arrows.some(a=>!object(a)||!finite(a.x)||!finite(a.y)||a.rotation!=null&&!finite(a.rotation))))fail('Invalid sign arrows.');
       }
       // Custom geometry is embedded in each marking, so undo, sheet storage and
       // version-1 project files carry it together with its placement.
@@ -92,6 +93,8 @@
         if(r.arcAngle!=null&&(!finite(r.arcAngle)||Math.abs(r.arcAngle)>360))fail('Invalid circular arc angle.');
         if(r.arcJoinFit!=null&&typeof r.arcJoinFit!=='boolean')fail('Invalid arc join fitting.');
         if(r.sidewalk!=null&&(!['sidewalk','path'].includes(r.sidewalk)||r.lanes!==1))fail('Invalid sidewalk.');
+        if(r.ends.some(e=>e.tee!=null&&(e.tee!==true||r.sidewalk==null)))fail('Invalid sidewalk junction.');
+        if(r.surface!=null&&r.surface!=='concrete')fail('Invalid road pavement.');
         if(r.shoulders!=null&&(!r.shoulders||typeof r.shoulders!=='object'||['left','right'].some(k=>r.shoulders[k]!=null&&!(Number.isFinite(r.shoulders[k])&&r.shoulders[k]>=0&&r.shoulders[k]<=30))||![undefined,'asphalt','concrete'].includes(r.shoulders.surface)))fail('Invalid road shoulders.');
         if(r.arcJoinRadius!=null&&(!finite(r.arcJoinRadius)||r.arcJoinRadius<=0))fail('Invalid fitted arc radius.');
         if(r.arcLoop!=null&&(!object(r.arcLoop)||!finite(r.arcLoop.radius)||r.arcLoop.radius<=0||!object(r.arcLoop.heading)||!finite(r.arcLoop.heading.x)||!finite(r.arcLoop.heading.y)||Math.abs(Math.hypot(r.arcLoop.heading.x,r.arcLoop.heading.y)-1)>1e-6||Math.abs(r.arcAngle)!==360))fail('Invalid circular loop.');
@@ -104,6 +107,7 @@
       }
       for(const j of d.joints) {
         if(!id(j.id)||joints.has(j.id)||!finite(j.x)||!finite(j.y)||!Array.isArray(j.links))fail('Invalid joint.');
+        if(j.hug!=null&&(!object(j.hug)||!object(j.hug.on)||!finite(j.hug.on.f)||!finite(j.hug.d)))fail('Invalid sidewalk edge anchor.');
         joints.set(j.id,j);
       }
       for(const r of roads.values())for(const end of r.ends)if(!joints.has(end.joint))fail('Road refers to a missing joint.');
@@ -118,9 +122,17 @@
       for(const median of d.medians)if(!Array.isArray(median.points)||median.points.some(p=>!finite(p.x)||!finite(p.y)||
         (p.curve!=null&&(!object(p.curve)||['in','out'].some(side=>!object(p.curve[side])||!finite(p.curve[side].x)||!finite(p.curve[side].y))))||!IntersectionGeometry.validNose(p.nose))||!IntersectionGeometry.validPadding(median))fail('Invalid median points.');
       for(const item of d.intersections)if(item.medians!=null&&(!Array.isArray(item.medians)||item.medians.some(m=>!IntersectionGeometry.validIsland(m))))fail('Invalid intersection medians.');
+      for(const item of d.intersections)if(item.surface!=null&&item.surface!=='concrete')fail('Invalid intersection pavement.');
       for(const item of d.intersections)if(item.trafficSignal!=null&&!Signals.validateSaved(item.trafficSignal))fail('Invalid traffic signal configuration.');
       for(const item of d.intersections)if(!Array.isArray(item.approaches)||item.approaches.length<2||item.approaches.some(a=>!object(a)||!finite(a.x)||!finite(a.y)||!finite(a.angle)))fail('Invalid intersection approaches.');
+      for(const m of d.measurements??[])if(!object(m.a)||!object(m.b)||!finite(m.a.x)||!finite(m.a.y)||!finite(m.b.x)||!finite(m.b.y)||(m.unit!=null&&!['ft','ft-in','in','yd','mi','m','km'].includes(m.unit)))fail('Invalid measurement.');
       for(const surface of d.surfaces) {
+        // On an intersection's approach lane or movement: that intersection
+        // must exist; the lane is checked when drawn.
+        if(surface.on?.intersection!=null) {
+          if(!d.intersections.some(i=>i.id===surface.on.intersection)||surface.on.lane==null||!finite(surface.from)||!finite(surface.to)||surface.from<0||surface.to>1||surface.from>=surface.to)fail('Invalid colored pavement placement.');
+          continue;
+        }
         const road=roads.get(surface.on?.road);
         if(!road||!Number.isInteger(surface.on.lane)||surface.on.lane<0||surface.on.lane>=road.lanes||!finite(surface.from)||!finite(surface.to)||surface.from<0||surface.to>1||surface.from>=surface.to)fail('Invalid colored pavement placement.');
       }
@@ -269,11 +281,13 @@
         if(finite(s.signArrowWeight)&&s.signArrowWeight>=1&&s.signArrowWeight<=400)app.settings.set('signArrowWeight',s.signArrowWeight);
         if(Number.isInteger(s.hideLevelsAbove)&&s.hideLevelsAbove>=0&&s.hideLevelsAbove<=9)app.settings.set('hideLevelsAbove',s.hideLevelsAbove);
         if(typeof s.leftHandTraffic==='boolean')app.settings.set('leftHandTraffic',s.leftHandTraffic);
+        if(typeof s.showMeasurements==='boolean')app.settings.set('showMeasurements',s.showMeasurements);
         if(Number.isInteger(s.simulationTemperature)&&s.simulationTemperature>=0&&s.simulationTemperature<=100)app.settings.set('simulationTemperature',s.simulationTemperature);
         if(Array.isArray(s.simulationOverlays)&&s.simulationOverlays.every(name=>['density','speed','stopped'].includes(name)))app.settings.set('simulationOverlays',s.simulationOverlays);
         else if(['none','density','speed','stopped'].includes(s.simulationOverlay))app.settings.set('simulationOverlay',s.simulationOverlay);
         if(finite(s.simulationPlaybackRate)&&s.simulationPlaybackRate>=1&&s.simulationPlaybackRate<=5)app.settings.set('simulationPlaybackRate',s.simulationPlaybackRate);
         if(typeof s.autoContrast==='boolean')app.settings.set('autoContrast',s.autoContrast);
+        if(typeof s.signFaceFirst==='boolean')app.settings.set('signFaceFirst',s.signFaceFirst);
         if(['all','undo-redo','none'].includes(s.keybindMode))app.settings.set('keybindMode',s.keybindMode);
         app.shortcuts.restore(project.shortcuts??{});
       }
@@ -286,18 +300,22 @@
       }
       return added;
     }
-    exportButton.addEventListener('click',async()=>{
-      exportButton.disabled=true;exportStatus.textContent='Preparing project JSON…';
+    // Download › Export Project JSON (all or selected sheets) and Projects › Export JSON (all).
+    async function exportFile(button,exportStatus,scope){
+      button.disabled=true;exportStatus.textContent='Preparing project JSON…';
       const projectName=app.projects?.active?.name??'StripeMaker-project';
       try {
-        const project=await snapshot(document.getElementById('projectExportScope').value);
+        const project=await snapshot(scope);
         const blob=new Blob([JSON.stringify(project,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob);
         const link=document.createElement('a');link.href=url;link.download=projectName.replace(/[\\/:*?"<>|]/g,'-')+'.json';link.click();
         setTimeout(()=>URL.revokeObjectURL(url),30000);
         exportStatus.textContent=`Exported ${project.sheets.length} sheet${project.sheets.length===1?'':'s'}.`;
       } catch(error) {exportStatus.textContent='Could not export: '+error.message;}
-      finally {exportButton.disabled=false;}
-    });
+      finally {button.disabled=false;}
+    }
+    exportButton.addEventListener('click',()=>exportFile(exportButton,exportStatus,document.getElementById('projectExportScope').value));
+    const projectExport=document.getElementById('projectExport');
+    projectExport.addEventListener('click',()=>exportFile(projectExport,document.getElementById('projectStatus'),'all'));
     importButton.addEventListener('click',()=>input.click());
     input.addEventListener('change',async()=>{
       const file=input.files[0];if(!file)return;

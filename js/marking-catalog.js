@@ -74,6 +74,22 @@
   // Crosswalk bars: 4" on both sides (FDM 230.3.1.3). The FDM names no treatment
   // for 12" transverse lines; they get the stop line's 4" on both sides.
   const CONTRAST = { border: 1.5 * IN, block: 1.5 * IN, stopLine: 4 * IN, bar: 4 * IN };
+  // CFX 2026 Sign & Pavement Marking Design Details, sheet 46 note 1: contrast
+  // is the white marking "bordered longitudinally on both sides with a 1 1/2"
+  // black matte contrasting tape or preformed thermo" (8" white, 11" total);
+  // sheets 40-42 call out 9" contrast black/white lines (6" + 1 1/2" each
+  // side). Black-white-black on every part, at any speed. The UI calls it
+  // "Alternative contrast": `contrast: 'alternative'`.
+  const ALTERNATIVE_CONTRAST = 1.5 * IN;
+  // A marking's own contrast width (`contrastWidth`, inches, an editor
+  // input) overrides the default for each kind of part. 0.5-12 in is an
+  // editor bound, not a design value.
+  const CONTRAST_WIDTH = { min: 0.5, max: 12, step: 0.5 };
+  function contrastSize(marking, fallback) {
+    const own = Number(marking.contrastWidth);
+    if (Number.isFinite(own) && own > 0) return Math.max(CONTRAST_WIDTH.min, Math.min(CONTRAST_WIDTH.max, own)) * IN;
+    return marking.contrast === 'alternative' ? ALTERNATIVE_CONTRAST : fallback;
+  }
 
   // MUTCD 11th Edition, Revision 1 (December 2025), §§3B.26–3B.30,
   // Figures 3B-24–28 and §3H.03/Figure 3H-1. These treatments have no
@@ -142,7 +158,7 @@
     entry('shieldTurnpike', 'Florida’s Turnpike shield', 'Route shields', 'shield', { repeat: ARROW_SPACING }),
     entry('cfxToll', 'CFX toll route shield', 'Route shields', 'shield', { route: true, repeat: ARROW_SPACING, source: 'CFX SPM sheet 47', note: 'Preformed, 8 × 20 ft' }),
     entry('word', 'Word marking', 'Words', 'word', { repeat: ARROW_SPACING }),
-    entry('greenSolid', 'Green bike lane (solid)', 'Colored pavement', 'surface', { color: 'green', pattern: 'solid', source: 'FDM 223.5.3', note: 'Click the start and end along a lane' }),
+    entry('greenSolid', 'Green bike lane (solid)', 'Colored pavement', 'surface', { color: 'green', pattern: 'solid', source: 'FDM 223.5.3', note: 'Drag along a lane from start to end' }),
     entry('greenDotted', 'Green bike lane, dotted (2 ft / 4 ft)', 'Colored pavement', 'surface', { color: 'green', pattern: 'dotted', source: 'FDM 223.5.3', note: 'Through a conflict area' }),
     entry('greenConflict', 'Green bike lane across a conflict', 'Colored pavement', 'surface', { color: 'green', pattern: 'conflict', source: 'FDM 223.5.3', note: 'Follows bike lane conflict striping, with solid approaches and unpainted weaving gaps' }),
     entry('redSolid', 'Red bus lane (solid)', 'Colored pavement', 'surface', { color: 'red', pattern: 'solid', source: 'MUTCD 3H.07', note: 'Transit-only lane, full width' }),
@@ -356,6 +372,19 @@
     return { parts, length: L };
   }
 
+  // Word messages and arrows on a lane narrower than 12 ft shrink with it, in
+  // proportion (lane / 12 ft), so they fit as they would on a 12 ft lane. A
+  // lane 12 ft or wider leaves them full size. An editor rule for narrow
+  // concept lanes, not a standards dimension.
+  const NARROW_LANE = 12;
+  const narrowScale = lanes => {
+    const lane = lanes?.[0] ? lanes[0].right - lanes[0].left : NARROW_LANE;
+    return lane > 0 && lane < NARROW_LANE ? lane / NARROW_LANE : 1;
+  };
+  const scaled = (g, k) => k === 1 ? g : {
+    ...g, length: g.length * k,
+    parts: g.parts.map(p => ({ ...p, rings: p.rings.map(r => r.map(([x, y]) => [x * k, y * k])), ...(p.unit != null ? { unit: p.unit * k } : {}) })),
+  };
   function twoWayLeft() {
     const s = symbol('turnLeft');
     if (!s) return { parts: [], length: 0 };
@@ -381,7 +410,7 @@
     }
     const lane = lanes?.[0] ? lanes[0].right - lanes[0].left : 12;
     const b = bounds(parts), width = b.x1 - b.x0, room = lane - 1;  // clear of the 6" lines
-    const k = item.fit && width > room ? room / width : 1;
+    const k = Math.min(item.fit && width > room ? room / width : 1, item.group === 'Arrows' ? narrowScale(lanes) : 1);
     if (k !== 1 || b.y0 < 0) parts = parts.map(p => ({ ...p, rings: p.rings.map(r => r.map(([x, y]) => [x * k, (y - b.y0) * k])) }));
     return { parts, length: (b.y1 - b.y0) * k };
   }
@@ -482,7 +511,7 @@
     for (const side of marking.hideTransverse ? [] : [1, -1]) {
       const [o0, o1] = [side * half, side * (half + CROSSWALK.line)];
       white.push({ fill: color, rule: 'nonzero', rings: [band(o0, o1)] });
-      if (contrast) black.push({ fill: BLACK, rule: 'nonzero', contrast: true, rings: [band(o0 - side * CONTRAST.stopLine, o1 + side * CONTRAST.stopLine)] });
+      if (contrast) black.push({ fill: BLACK, rule: 'nonzero', contrast: true, rings: [band(o0 - side * contrastSize(marking, CONTRAST.stopLine), o1 + side * contrastSize(marking, CONTRAST.stopLine))] });
     }
     if (marking.enhanced || marking.type === 'crosswalkSpecial') {
       const forced = marking.forceBars ?? (marking.barDirection === 'perpendicular');
@@ -511,7 +540,7 @@
           const outline = ring(barWidth/2);
           if(outline.length<3)continue;
           white.push({fill:color,rule:'nonzero',rings:[outline]});
-          if(contrast)black.push({fill:BLACK,rule:'nonzero',contrast:true,rings:[ring(barWidth/2+CONTRAST.bar)]});
+          if(contrast)black.push({fill:BLACK,rule:'nonzero',contrast:true,rings:[ring(barWidth/2+contrastSize(marking,CONTRAST.bar))]});
         }
       } else for (const bar of bars) for (const offset of offsets) {
         const t = bar.t, along = t.x * n.x + t.y * n.y;
@@ -532,7 +561,7 @@
         const outline = ring(barWidth / 2);
         if (outline.length < 3) continue;
         white.push({ fill: color, rule: 'nonzero', rings: [outline] });
-        if (contrast) black.push({ fill: BLACK, rule: 'nonzero', contrast: true, rings: [ring(barWidth / 2 + CONTRAST.bar)] });
+        if (contrast) black.push({ fill: BLACK, rule: 'nonzero', contrast: true, rings: [ring(barWidth / 2 + contrastSize(marking, CONTRAST.bar))] });
       }
     }
     return { parts: [...surface, ...black, ...white], length: width + 2 * CROSSWALK.line };
@@ -619,7 +648,7 @@
         rings: [rect(offset - width / 2, 0, offset + width / 2, length)], image: marking.customImage, imageFit: 'stretch' }] : [] };
     }
     const left = Math.min(...lanes.map(l => l.left)), right = Math.max(...lanes.map(l => l.right));
-    if (item.kind === 'word') return words(marking.text, marking.gap ?? LINE_GAP.min);
+    if (item.kind === 'word') return scaled(words(marking.text, marking.gap ?? LINE_GAP.min), narrowScale(lanes));
     if (item.kind === 'crosswalk') {
       // A sample across the lanes, for previews: x across, y along the lane.
       const centers = lanes.flatMap(l => [(l.left + l.right) / 2]).concat(lanes.slice(1).map(l => l.left));
@@ -664,7 +693,7 @@
         }
         return { parts, length: top + STOP_LINE };
       }
-      case 'twoWayLeft': return twoWayLeft();
+      case 'twoWayLeft': return scaled(twoWayLeft(), narrowScale(lanes));
       case 'yieldAhead': return yieldAhead(marking.speed);
       case 'pedestrian': return pedestrian();
       case 'shieldInterstate': case 'shieldUS': case 'shieldState': case 'shieldToll': case 'shieldTurnpike': return shield(marking);
@@ -695,16 +724,20 @@
   function contrast(marking, painted) {
     if (!marking.contrast || !painted.parts.length) return [];
     const item = find(marking.type);
+    const alternative = marking.contrast === 'alternative';
     const block = (rings, unit) => {
-      const b = bounds([{ rings }]);
-      return { fill: BLACK, rule: 'nonzero', contrast: true, unit, rings: [rect(b.x0 - CONTRAST.block, b.y0 - CONTRAST.block, b.x1 + CONTRAST.block, b.y1 + CONTRAST.block)] };
+      const b = bounds([{ rings }]), m = contrastSize(marking, CONTRAST.block);
+      return { fill: BLACK, rule: 'nonzero', contrast: true, unit, rings: [rect(b.x0 - m, b.y0 - m, b.x1 + m, b.y1 + m)] };
     };
+    // Black along both long sides of a transverse bar.
     const bar = p => {
-      const b = bounds([p]);
-      return { fill: BLACK, rule: 'nonzero', contrast: true, unit: p.unit, rings: [rect(b.x0, b.y0 - CONTRAST.stopLine, b.x1, b.y1 + CONTRAST.stopLine)] };
+      const b = bounds([p]), m = contrastSize(marking, CONTRAST.stopLine);
+      return { fill: BLACK, rule: 'nonzero', contrast: true, unit: p.unit, rings: [rect(b.x0, b.y0 - m, b.x1, b.y1 + m)] };
     };
     // A border is the outline stroked twice its width under the paint.
-    const outline = parts => parts.map(p => ({ ...p, image: undefined, fill: BLACK, contrast: true, stroke: CONTRAST.border * 2 }));
+    // Alternative contrast keeps the corners square (mitered), the user's
+    // request; the usual border rounds them.
+    const outline = parts => parts.map(p => ({ ...p, image: undefined, fill: BLACK, contrast: true, stroke: contrastSize(marking, CONTRAST.border) * 2, ...(alternative ? { join: 'miter' } : {}) }));
     // A block per unit (each line of a message, each arrow of a pair).
     const message = parts => {
       if (marking.contrast !== 'block') return outline(parts);
@@ -714,7 +747,7 @@
     };
     if (item.id === 'stopLine') return painted.parts.map(bar);
     if (item.id === 'school') return [bar(painted.parts[0]), bar(painted.parts[1]), ...message(painted.parts.slice(2))];
-    if (item.id === 'yieldLine') return painted.parts.map(p => block(p.rings, p.unit));
+    if (item.id === 'yieldLine') return alternative ? outline(painted.parts) : painted.parts.map(p => block(p.rings, p.unit));
     return message(painted.parts);
   }
 
@@ -753,7 +786,7 @@
 
   const api = {
     catalog, find, geometry, build, repeats, bounds, textLines, unsupported, lettering, crosswalk, isAesthetic, variantsFor, aestheticColor, VARIANTS, BLOCK, TICKS, HUMP, AESTHETIC,
-    SHIELD, CFX_TOLL, CFX_OPTION, SURFACE, stretches, CROSSWALK, YIELD_AHEAD, LINE_GAP, CONTRAST, MESSAGE_BACK, ARROW_SPACING, TWLTL_SPACING, STOP_LINE, LETTER,
+    SHIELD, CFX_TOLL, CFX_OPTION, SURFACE, stretches, CROSSWALK, YIELD_AHEAD, LINE_GAP, CONTRAST, ALTERNATIVE_CONTRAST, CONTRAST_WIDTH, contrastSize, MESSAGE_BACK, ARROW_SPACING, TWLTL_SPACING, STOP_LINE, LETTER,
   };
   app.markingCatalog = api;
   if (typeof module !== 'undefined') module.exports = api;

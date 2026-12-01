@@ -118,13 +118,32 @@
     const endpoint = fraction < .5 ? start : end;
     return endpoint + (width - endpoint) * blend;
   }
+  // A link (a road joined at both ends, to roads or intersection mouths) whose
+  // ends meet different widths tapers linearly over its whole length instead.
+  // A road with a free end still recovers its own width at mid-length.
+  const linearAt = (start, end, fraction) => start + (end - start) * Math.max(0, Math.min(1, fraction));
+  function joinedAt(sheet, road, e) {
+    const id = road.ends?.[e]?.joint, joint = id == null ? null : jointById(sheet, id);
+    if (joint?.links?.some(l => !l.pair && (l.a === road.id || l.b === road.id))) return true;
+    for (const item of sheet.intersections ?? []) for (const a of item.approaches ?? []) {
+      if (a.links?.some(l => l.road === road.id && l.e === e)) return true;
+      if (a.binding && roadById(sheet, a.binding.road)?.ends?.[a.binding.e]?.joint === id) return true;
+    }
+    return false;
+  }
+  const isLink = (sheet, road) => joinedAt(sheet, road, 0) && joinedAt(sheet, road, 1);
+  const shapeAt = (width, start, end, fraction, linear) => linear && Math.abs(start - end) > 1e-6 ? linearAt(start, end, fraction) : widthAt(width, start, end, fraction);
   // A bike lane keeps its own width (laneTypes) unless Per Lane widths sets one.
   const laneWidth = (road, lane) => (road.perLaneWidths ? road.laneWidths?.[lane] : null) ?? road.laneTypes?.[lane]?.width ?? road.laneWidth;
-  const profileAt = (p, f) => widthAt(p.width, p.start, p.end, p.from + (p.to - p.from) * f);
+  const profileAt = (p, f) => shapeAt(p.width, p.start, p.end, p.from + (p.to - p.from) * f, p.linear);
   function splitWidths(sheet, road, fraction) {
     const before = [], after = [];
     for (let lane = 0; lane < road.lanes; lane++) {
-      const p = road.widthProfiles?.[lane] ?? {width: laneWidth(road, lane), start: endWidth(sheet, road, 0, lane), end: endWidth(sheet, road, 1, lane), from: 0, to: 1};
+      let p = road.widthProfiles?.[lane];
+      if (!p) {
+        p = {width: laneWidth(road, lane), start: endWidth(sheet, road, 0, lane), end: endWidth(sheet, road, 1, lane), from: 0, to: 1};
+        if (Math.abs(p.start - p.end) > 1e-6 && isLink(sheet, road)) p.linear = true;
+      }
       const middle = p.from + (p.to - p.from) * fraction;
       before.push({...p, to: middle}); after.push({...p, from: middle});
     }
@@ -144,9 +163,11 @@
       const p = road.widthProfiles[lane];
       // Preserve a cut road's profile, adding only the correction needed by a
       // new receiving lane at either endpoint.
-      return profileAt(p, fraction) + widthAt(0, ends[0] - profileAt(p, 0), ends[1] - profileAt(p, 1), fraction);
+      const d0 = ends[0] - profileAt(p, 0), d1 = ends[1] - profileAt(p, 1);
+      return profileAt(p, fraction) + shapeAt(0, d0, d1, fraction, Math.abs(d0 - d1) > 1e-6 && isLink(sheet, road));
     }
-    return widthAt(laneWidth(road, lane), ends[0], ends[1], fraction);
+    const linear = Math.abs(ends[0] - ends[1]) > 1e-6 && isLink(sheet, road);
+    return shapeAt(laneWidth(road, lane), ends[0], ends[1], fraction, linear);
   }
   // Split medians make real spaces between lanes at the connected road end.
   // Lane widths stay unchanged; spacing blends smoothly between the two ends.

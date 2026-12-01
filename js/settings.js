@@ -4,7 +4,7 @@
   const KEY = 'stripemaker-settings-v1';
   // Drawing opacity and sign leader arrow thickness (percent), the highest level drawn (0: all), and
   // black contrast for markings on elevated levels (concrete bridge decks).
-  const defaults = { drawingOpacity: 100, pavementDarkness: 77, signArrowWeight: 100, hideLevelsAbove: 0, autoContrast: true, leftHandTraffic: false, simulationTemperature: 40, simulationPlaybackRate: 1, simulationOverlay: 'none', simulationOverlays: [], keybindMode: 'all', scrollWheelMode: 'auto' };
+  const defaults = { drawingOpacity: 100, pavementDarkness: 77, signArrowWeight: 100, signFaceFirst: false, showMeasurements: true, hideLevelsAbove: 0, autoContrast: true, leftHandTraffic: false, simulationTemperature: 40, simulationPlaybackRate: 1, simulationOverlay: 'none', simulationOverlays: [], keybindMode: 'all', scrollWheelMode: 'auto' };
   let values = { ...defaults };
   let stored={};
   try { stored=JSON.parse(localStorage.getItem(KEY)??'{}')??{};Object.assign(values,stored); } catch {}
@@ -14,6 +14,8 @@
   if(!validArrowWeight(values.signArrowWeight))values.signArrowWeight=defaults.signArrowWeight;
   const validOpacity = value => Number.isFinite(value) && value >= 0 && value <= 100;
   if(typeof values.leftHandTraffic!=='boolean')values.leftHandTraffic=false;
+  if(typeof values.signFaceFirst!=='boolean')values.signFaceFirst=false;
+  if(typeof values.showMeasurements!=='boolean')values.showMeasurements=true;
   if (!validOpacity(values.pavementDarkness)) values.pavementDarkness = defaults.pavementDarkness;
   if (!validOpacity(values.drawingOpacity)) values.drawingOpacity = defaults.drawingOpacity;
   // Discard the retired global speed; local road zones own speeds.
@@ -48,6 +50,7 @@
       }
       if(key==='scrollWheelMode'&&!validScrollMode(value))return;
       if(key==='signArrowWeight'&&!validArrowWeight(value))return;
+      if((key==='signFaceFirst'||key==='showMeasurements')&&typeof value!=='boolean')return;
       if ((key === 'drawingOpacity' || key === 'pavementDarkness') && !validOpacity(value)) return;
       if (key === 'simulationTemperature' && !validTemperature(value)) return;
       if (key === 'simulationPlaybackRate') { if (!validPlaybackRate(value)) return; value = Math.round(value * 10) / 10; }
@@ -95,10 +98,16 @@
     const traffic = document.getElementById('leftHandTraffic');
     traffic.checked = settings.get('leftHandTraffic');
     traffic.addEventListener('change', () => settings.set('leftHandTraffic', traffic.checked));
+    const faceFirst = document.getElementById('signFaceFirst');
+    faceFirst.checked = settings.get('signFaceFirst');
+    faceFirst.addEventListener('change', () => settings.set('signFaceFirst', faceFirst.checked));
+    const measurements = document.getElementById('showMeasurements');
+    measurements.checked = settings.get('showMeasurements');
+    measurements.addEventListener('change', () => settings.set('showMeasurements', measurements.checked));
     const contrast = document.getElementById('autoContrast');
     contrast.checked = settings.get('autoContrast');
     contrast.addEventListener('change', () => settings.set('autoContrast', contrast.checked));
-    document.addEventListener('settingschange', event => { show();scrollMode.value=settings.get('scrollWheelMode');traffic.checked=settings.get('leftHandTraffic');levels.value=String(settings.get('hideLevelsAbove'));contrast.checked=settings.get('autoContrast');if(!['pavementDarkness','scrollWheelMode','drawingOpacity','simulationSpeed','simulationTemperature','simulationPlaybackRate','simulationOverlay','simulationOverlays'].includes(event.detail?.key))window.StripeMaker.roadEditor?.render(); });
+    document.addEventListener('settingschange', event => { show();scrollMode.value=settings.get('scrollWheelMode');traffic.checked=settings.get('leftHandTraffic');levels.value=String(settings.get('hideLevelsAbove'));contrast.checked=settings.get('autoContrast');faceFirst.checked=settings.get('signFaceFirst');measurements.checked=settings.get('showMeasurements');if(!['signFaceFirst','showMeasurements','pavementDarkness','scrollWheelMode','drawingOpacity','simulationSpeed','simulationTemperature','simulationPlaybackRate','simulationOverlay','simulationOverlays'].includes(event.detail?.key))window.StripeMaker.roadEditor?.render(); });
     show();
   });
 })();

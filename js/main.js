@@ -10,7 +10,7 @@
     const toolbar = document.getElementById("configBar");
     const buttons = [...toolbar.querySelectorAll("[data-editor]")];
 
-    const popovers = ['sheetsMenu', 'downloadMenu', 'settingsMenu', 'intersectionsEditor'].map(id => ({
+    const popovers = ['projectsMenu', 'sheetsMenu', 'downloadMenu', 'settingsMenu', 'intersectionsEditor'].map(id => ({
       menu: document.getElementById(id), button: buttons.find(button => button.dataset.editor === id),
     }));
     function positionPopovers() {

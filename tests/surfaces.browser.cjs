@@ -26,9 +26,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.click('#chooseMarking');await page.fill('#markingSearch','Green bike lane, dotted');await page.locator('#markingGrid button').first().click();
     const clickAt=async x=>{
       const p=await page.evaluate(x=>{const s=StripeMaker.sheets.selected,b=document.getElementById('previewStage').getBoundingClientRect();return {x:b.left+s.view.x+x*s.view.scale,y:b.top+s.view.y+650*s.view.scale};},x);
-      await page.mouse.click(p.x,p.y);
+      return p;
     };
-    await clickAt(550);await clickAt(1200);
+    // Colored pavement is placed by dragging along a lane.
+    const dragAlong=async(x0,x1)=>{const a=await clickAt(x0),b=await clickAt(x1);await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(b.x,b.y,{steps:12});await page.mouse.up();};
+    await dragAlong(550,1200);
     const surfaces=()=>page.evaluate(()=>StripeMaker.sheets.selected.surfaces??[]);
     const records=await surfaces();assert.equal(records.length,3);assert.equal(new Set(records.map(s=>s.span)).size,1);
     assert.deepEqual(records.map(s=>s.on.road),[1,2,3]);
@@ -58,7 +60,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.equal(new Set((await surfaces()).map(s=>s.span)).size,1);
     await page.evaluate(()=>{StripeMaker.showEditor('markingsEditor');StripeMaker.markings.showTab('lateral');});
     await page.click('#chooseMarking');await page.fill('#markingSearch','Red bus lane (solid)');await page.locator('#markingGrid button').first().click();
-    await page.keyboard.down('Shift');await clickAt(550);await clickAt(1200);await page.keyboard.up('Shift');
+    await page.keyboard.down('Shift');await dragAlong(550,1200);await page.keyboard.up('Shift');
     const all=(await surfaces()).filter(s=>s.color==='red');
     assert.equal(all.length,6,'two travel lanes on each of three linked segments, skipping the interior bike lane');
     for(const road of [1,2,3])assert.deepEqual(all.filter(s=>s.on.road===road).map(s=>s.on.lane),[0,2]);

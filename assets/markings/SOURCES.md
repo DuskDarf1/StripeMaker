@@ -89,6 +89,7 @@ The FHWA drawings are United States government works. FDOT Standard Plans are pu
   - **Sheet 48, colored Interstate shield:** 6'-0" × 15'-0", white border, red top, blue field, white numeral: the same as the existing Interstate route shield marking at its 6 × 15 ft size, so it isn't a separate entry.
   - **Sheet 46, option lane directional arrow (asphalt):** 105' overall in 8" lines: 15' of line to the point of diverge, then the mainline branch to Arrow Detail A (25' × 3.5') on the lane centerline and the ramp branch to Arrow Detail B (25' × 3.5'), its tip 20' short of A's. The ramp tip's 8' offset is scaled from the drawing (not dimensioned). The concrete-surface version (larger heads, 11" contrast) isn't drawn yet; High contrast adds the usual 1.5" border.
   - Sheets 40–45 lay out standard markings, RPMs, and message sets; they add no new symbols.
+  - **Alternative contrast (sheet 46 note 1; sheets 40–42):** "Contrast consists of 8" white bordered longitudinally on both sides with a 1½" black matte contrasting tape or preformed thermo for a total of 11"", and lines called out as "9" contrast black/white" (6" white, 1½" black each side), including 10'–30' contrast skip lines. Drawn as `contrast: 'alternative'` on lateral markings (`js/marking-catalog.js`) and longitudinal lines (`js/line-styles.js`).
 - Rebuild `assets/markings/cfx.js` with `python3 -I scripts/import-cfx-markings.py` (no dependencies).
 - CFX standards are agency documents; their use here does not imply endorsement.
 

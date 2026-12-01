@@ -50,6 +50,10 @@ h3 { font-family: "Overpass", sans-serif; font-size: 0.8rem; font-weight: 600; }
 hr { border: 0; border-top: 1px solid rgba(var(--baseColor), 0.45); margin: 0.75rem 0; }
 
 .headsMenu { width: min(16rem, calc(100vw - 1rem)); max-height: calc(100dvh - var(--site-nav-height) - 5rem); overflow-y: auto; }
+/* The toolbar and its popovers stay above the sheet's handle overlays
+   (z-index 5-10), so a sign or marking handle never takes their clicks. */
+#configBar { z-index: 20; }
+.headsMenu { z-index: 21; }
 .headActions { display: flex; align-items: center; gap: 0.25rem; margin-top: 0.5rem; }
 .headActions button { flex: 1; padding: 0.25rem; }
 .headPopoverHeader { display: flex; align-items: baseline; justify-content: space-between; gap: 0.25rem; width: 100%; }
@@ -198,6 +202,8 @@ button.scaleHandle:focus-visible, button.roadNode:focus-visible { outline: 2px s
 .roadLayer { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; opacity: var(--drawing-opacity, 1); }
 .roadBand { fill: var(--pavement-color, #3a3b3d); stroke: var(--pavement-color, #3a3b3d); stroke-width: calc(1px / var(--zoom, 1)); }
 .roadBand.preview, .roadMarkings .preview { opacity: 0.75; }
+.concreteBand { stroke-width: calc(1px / var(--zoom, 1)); }
+.concreteBand.preview { opacity: 0.75; }
 .roadMarking { fill: none; }
 .roadOutline { fill: none; stroke: none; }
 /* The selected road's outline and curve handles take its node color (--roadColor). */
@@ -474,12 +480,29 @@ body.menusHidden #configBar, body.menusHidden .editor, body.menusHidden .headsMe
 .markingOverlay .selectionRotate { width: 24px; height: 24px; display: grid; place-items: center; color: #252628; cursor: grab; }
 .selectionRotate .material-symbols-outlined { font-size: 18px; }
 
-/* Project controls reuse SignalMaker's compact fields and wrapping action rows. */
-#sheetsMenu { width:min(24rem, calc(100vw - 1rem)); }
-#sheetsMenu .fieldRow > label { flex-basis:6rem; }
-#sheetsMenu .headActions { flex-wrap:wrap; }
-#sheetsMenu .headActions button { flex:1 1 auto; }
+/* Projects and Sheets reuse SignalMaker's Heads list rows, compact fields and
+   wrapping action rows. */
+#sheetsMenu, #projectsMenu { width:min(22rem, calc(100vw - 1rem)); }
+:is(#sheetsMenu, #projectsMenu) .fieldRow > label { flex-basis:6rem; }
+#projectsMenu .fieldRow > label[for="projectImportSettings"] { flex-basis:auto; flex-grow:1; }
+:is(#sheetsMenu, #projectsMenu) .headActions { flex-wrap:wrap; }
+:is(#sheetsMenu, #projectsMenu) .headActions button { flex:1 1 auto; }
 #projectName, #sheetName { min-width:0; }
+#sheetsProject { max-width:60%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#sheetsEmpty { opacity:.8; }
+#selectedSheetFields { width:100%; }
+.projectList { display:flex; flex-direction:column; gap:0.2rem; width:100%; list-style:none; padding:0 0.15rem 0 0; margin:0.5rem 0; max-height:10rem; overflow-y:auto; }
+.projectList li { display:flex; gap:0.2rem; flex:0 0 auto; }
+.projectList .headListButton { cursor:pointer; touch-action:auto; min-width:0; }
+.projectList .headListButton.active { cursor:default; }
+.projectList .headListButton .sheetName { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#closedProjects { width:100%; margin-top:0.5rem; }
+#closedProjects > span { display:block; font-size:0.75rem; font-weight:600; }
+#closedProjects .headListButton { background:transparent; border-color:rgba(var(--baseColor), 0.6); }
+.headsMenu button.projectDelete { flex:0 0 auto; display:grid; place-items:center; padding:0 0.3rem; }
+.projectDelete .material-symbols-outlined { font-size:1rem; }
+#projectStatus:empty, #projectImportStatus:empty { display:none; }
+#workspace.fileDropTarget { outline:3px dashed var(--selectedColor); outline-offset:-6px; }
 .medianMovementGuides polyline { fill: none; stroke: #ffcc00; stroke-width: 1px; stroke-dasharray: 4 4; opacity: .85; }
 
 /* A selected sidewalk (or one being drawn) shows only its own fields. */

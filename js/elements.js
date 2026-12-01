@@ -25,7 +25,7 @@
   const YELLOW = "#ffc72c";
   const WHITE = "#ffffff";
   const MAX_LANES = 999;
-  const MIN_LANE_WIDTH = 8;
+  const MIN_LANE_WIDTH = 1; // editor bound for concept layouts, not a design value
   // Audited against the latest posted FDM chapter (2027) and FY 2026-27 plans:
   // https://www.fdot.gov/roadway/fdm/default.shtm (Chapter 223)
   // https://www.fdot.gov/design/standardplans/current (711-001, 711-002)
@@ -41,6 +41,9 @@
   // Plans 711-002 sheet 2, Standard Buffered Bike Lane Striping), so the second
   // line's center is 14" into the bike lane.
   const BIKE_BUFFER_INCHES = 14;
+  // A bike lane conflict's 2'-4' dotted line (711-001 sheets 5-6), as the
+  // longitudinal line style the editor shows for it.
+  const BIKE_CONFLICT_LINE = { style: "dottedGuide", color: "white" };
   // Keyholes: the turn-side line is dotted where turning traffic crosses the bike
   // lane (Standard Plans 711-001 sheets 5-6, 2'-4' dotted; FDM 223.5.2, 150 ft).
   const KEYHOLE_DOTTED_FEET = 150;
@@ -77,6 +80,13 @@
   const MEDIAN_TYPES = { grass: "Grass", concrete: "Concrete", painted: "Painted" };
   const GRASS = "#00d906";
   const CONCRETE = "#bdbbb4";
+  // Concrete pavement (Elements › Pavement, `road.surface: "concrete"`) on
+  // the ground; bridge decks are concrete whatever this says.
+  const isConcrete = road => road?.surface === "concrete";
+  function paveConcrete(band) {
+    band.setAttribute("class", band.getAttribute("class").replace("roadBand", "concreteBand"));
+    band.setAttribute("fill", CONCRETE); band.setAttribute("stroke", CONCRETE);
+  }
   const CURB = "#dedcd5";
   const CURB_INCHES = 6;
   const MEDIAN_SPACING_FEET = 20;
@@ -235,6 +245,11 @@
     const roadOf = (sheet, id) => sheet.roads.find(road => road.id === id);
     const attachments = (sheet, joint, solved) => solved?.byJoint ? (solved.byJoint.get(joint.id)??[]) : sheet.roads.flatMap(road => road.ends
       .map((end, e) => ({ road, e, end }))).filter(({ end }) => end.joint === joint.id);
+    // A sidewalk junction: three or more sidewalk ends on one joint (a tee).
+    // Pedestrians don't need smooth Bézier pulls there: every freeform end
+    // runs straight into the junction and has no curve handle.
+    const sidewalkJunction = here => here.length > 2 && here.every(item => isSidewalk(item.road));
+    const atSidewalkJunction = (sheet, road, e, solved) => isSidewalk(road) && sidewalkJunction(attachments(sheet, jointOf(sheet, road.ends[e].joint), solved));
     // Sideways position of a lane's center (or the left edge), right of travel.
     const endWidth = (sheet, road, e) => e == null ? road.laneWidth : window.StripeMaker.roadWidths.endWidth(sheet, road, e);
     const lateralSection = (sheet, road, e) => {
@@ -337,7 +352,9 @@
         const here = byJoint.get(joint.id) ?? [];
         if (!here.length) continue;
         const byRoad = new Map(here.map(item => [item.road.id, item]));
-        const root = byRoad.has(joint.root) ? joint.root : here[0].road.id;
+        // A sidewalk teed onto another's side sits centered on the joint with
+        // no lane link, so it is never the root (the through walk is).
+        const root = byRoad.has(joint.root) && !byRoad.get(joint.root).end.tee ? joint.root : (here.find(item => !item.end.tee) ?? here[0]).road.id;
         const offsets = new Map([[root, 0]]), dropBranches=[];
         for (let grew = true; grew;) {
           grew = false;
@@ -411,14 +428,19 @@
           }
         }
         const normal = joint.dir ? rightOf(joint.dir) : { x: 0, y: 0 };
+        const junction = sidewalkJunction(here);
         for (const { road, e, end } of here) {
           const offset = offsets.get(road.id) ?? 0;
+          // At a sidewalk junction freeform ends pull straight (exact curves
+          // keep their own tangent, end.dir).
+          const straight = junction && curveAngle(road) == null;
           solved.set(`${road.id}:${e}`, {
             x: joint.x + normal.x * offset, y: joint.y + normal.y * offset,
             // An end curved on its own keeps its own direction (end.dir, along
-            // its road's travel); otherwise it leaves along the joint's.
-            travel: end.dir ?? (joint.dir && { x: joint.dir.x * end.sign, y: joint.dir.y * end.sign }),
-            jointTravel: joint.dir && { x: joint.dir.x * end.sign, y: joint.dir.y * end.sign },
+            // its road's travel); otherwise it leaves along the joint's. A tee
+            // end crosses the joint's direction, so it pulls straight instead.
+            travel: straight ? null : end.dir ?? (end.tee || junction ? null : joint.dir && { x: joint.dir.x * end.sign, y: joint.dir.y * end.sign }),
+            jointTravel: end.tee || junction ? null : joint.dir && { x: joint.dir.x * end.sign, y: joint.dir.y * end.sign },
           });
         }
         // Match world-space edges too when the receiving end was turned
@@ -602,7 +624,7 @@
           const hasFreeformNeighbor=attachments(sheet,joint,solved).some(item=>item.road!==road&&item.road!==partner&&curveAngle(item.road)==null);
           // Fitting an exact curve must not rewrite a neighboring Bézier's
           // shared heading or sideways placement. Only the exact curve bends.
-          if(hasFreeformNeighbor){
+          if(hasFreeformNeighbor||end.tee||atSidewalkJunction(sheet,road,e,solved)){
             end.dir={...tangent};
             if(partner)partner.ends[1-e].dir={x:-tangent.x,y:-tangent.y};
           }else{
@@ -812,6 +834,7 @@
         // taper decisions and paired curve. Unrelated edits need not resample
         // it. Widened driveways retain their host-dependent construction.
         if(road.keepWidthAtJoins)return buildRoadShape(sheet,road,solved);
+        if(hugging(sheet,road)){const shape=buildRoadShape(sheet,road,solved);solved.shapes.set(road,shape);return shape;}
         const widths=window.StripeMaker.roadWidths,partner=pairOf(sheet,road);
         const key=JSON.stringify([sheet.inchesPerPixel,road,partner,
           partner&&pairLinks(sheet,road,partner)[0]?.median,
@@ -839,7 +862,7 @@
         shape = buildShape(sheet, road, sampleRoadCurve(road,a,c0,c1,b), tapers,
           transition ? (_width, f) => gap / 2 + oppositeWidth(f) / 2 : width => gap / 2 + road.lanes * width / 2, !transition);
       } else {
-        shape=buildShape(sheet,road,centerline(road,solved),tapers);
+        shape=buildShape(sheet,road,hugLine(sheet,road,solved)??centerline(road,solved),tapers);
         if(road.keepWidthAtJoins) {
           const hosts=wideTurnHosts(sheet,road);
           if(hosts.length) {
@@ -960,9 +983,18 @@
         && item.end.sign === end.sign && Array.from({ length: item.road.lanes }, (_, j) => lanePoint(sheet, item.road, item.e, j, solved))
           .some(p => Math.hypot(p.x - here.x, p.y - here.y) < close)).length;
     }
+    // Sidewalk ends sharing a joint show one node, on the joint itself, for the
+    // selected sidewalk if it's there, otherwise the lowest id.
+    function sidewalkNodeOwner(sheet, road, e, solved) {
+      if (!isSidewalk(road)) return null;
+      const here = attachments(sheet, jointOf(sheet, road.ends[e].joint), solved);
+      if (here.length < 2) return null;
+      return here.find(item => item.road === selectedRoad) ?? here.reduce((a, b) => (b.road.id < a.road.id || (b.road.id === a.road.id && b.e < a.e) ? b : a));
+    }
     function nodePoint(sheet, road, e, lane, solved) {
       const { line } = shapeOf(sheet, road, solved);
       const at = lanePoint(sheet, road, e, lane, solved);
+      if (sidewalkNodeOwner(sheet, road, e, solved)) return at;
       const inward = inwardAt(line, e);
       const inset = (NODE_INSET_PIXELS + nodeStack(sheet, road, e, lane, solved) * NODE_STACK_PIXELS) / sheet.view.scale;
       return { x: at.x + inward.x * inset, y: at.y + inward.y * inset };
@@ -1039,7 +1071,7 @@
       const phases=Array.from({length:road.lanes+1},(_,k)=>app.longitudinal.phase(`r:${road.id}:${k}`));
       if(center)phases.push(app.longitudinal.phase(center.key));
       const cuts=solved.crosswalkCuts??=app.markings?.crosswalkCuts(sheet,solved)??[];
-      const key=JSON.stringify([sheet.id,sheet.inchesPerPixel,app.traffic.reversed,road.lanes,road.medianEdges,
+      const key=JSON.stringify([sheet.id,sheet.inchesPerPixel,app.traffic.reversed,road.lanes,road.medianEdges,road.surface,
         shape.line,sectionKey(shape.bounds),sectionKey(shape.laneBounds),shape.pavementEdges,shape.gapEnds,
         Array.from({length:road.lanes},(_,lane)=>[0,1].map(e=>solved.arcPavementMouths?.get(`${road.id}:${e}:${lane}`))),joinedPolygons(sheet,road,solved),cuts,medianEdgeCuts(sheet,solved),phases,sheet.lines,sheet.gores,className]);
       const cached=roadDrawingCache.get(road);
@@ -1053,10 +1085,23 @@
     // A sidewalk (concrete) or shared use path (asphalt): its surface only, no lines.
     // Explicit fills, so PNG and vector PDF downloads match the screen.
     function paintSidewalk(sheet, road, shape, layers, className = "") {
-      const outline = `${pathData([...boundary(shape, 0), ...boundary(shape, road.lanes).reverse()])}Z`;
+      const ringPoints = [...boundary(shape, 0), ...boundary(shape, road.lanes).reverse()];
+      const outline = `${pathData(ringPoints)}Z`;
+      // Legs meet a junction at an angle, so each leg ends in a round pad
+      // there to fill the outside of the corner (M/L/Z polygon, same winding
+      // as the outline, so it stays vector in PDFs and never cuts a hole).
+      let pads = "";
+      if (sheet.roads.includes(road)) road.ends.forEach((end, e) => {
+        if (!atSidewalkJunction(sheet, road, e)) return;
+        const c = shape.line[e ? shape.line.length - 1 : 0], r = Math.abs(shape.bounds[0][road.lanes] - shape.bounds[0][0]) / 2;
+        let area = 0;
+        for (let i = 0; i < ringPoints.length; i++) { const a = ringPoints[i], b = ringPoints[(i + 1) % ringPoints.length]; area += a.x * b.y - b.x * a.y; }
+        const turn = area < 0 ? -1 : 1;
+        pads += `${pathData(Array.from({ length: 32 }, (_, i) => ({ x: c.x + r * Math.cos(turn * i * Math.PI / 16), y: c.y + r * Math.sin(turn * i * Math.PI / 16) })))}Z`;
+      });
       const band = document.createElementNS(SVG, "path");
       band.setAttribute("class", `sidewalkBand ${className}`);
-      band.setAttribute("d", outline);
+      band.setAttribute("d", outline + pads);
       paveSidewalk(band, road);
       band.dataset.sidewalk = road.sidewalk ?? "sidewalk";
       layers.pavement.append(band);
@@ -1077,6 +1122,7 @@
       const margin = inchesToPixels(sheet, PAVEMENT_MARGIN_INCHES);
       const band = document.createElementNS(SVG, "path");
       band.setAttribute("class", `roadBand ${className}`);
+      if (isConcrete(road)) paveConcrete(band);
       band.setAttribute("d", fittedHostPolygons(sheet,road,shape,solved,margin).map(ring=>`${pathData(ring)}Z`).join(''));
       // Keep the driveway's complete width outside the mainline, right up
       // to its boundary. The host retains its own cross-section inside it.
@@ -1111,7 +1157,7 @@
         const a = surface.from * total, feet = (surface.to - surface.from) * total / feetToPixels(sheet, 1);
         const phase = solved ? (lanePhase(sheet, road, surface.on.lane, solved) + a) / feetToPixels(sheet, 1) : 0;
         const span = surface.span && (sheet.surfaces ?? []).filter(s => s.span === surface.span).sort((a,b) => a.order - b.order);
-        const lengths = span?.map(s => { const r = roadOf(sheet, s.on.road); return r ? (s.to-s.from)*polylineLength(shapeOf(sheet,r,solved).line)/feetToPixels(sheet,1) : 0; });
+        const lengths = span?.map(s => { if (s.on.road == null) return window.StripeMaker.markings?.surfaceFeet?.(sheet, s) ?? 0; const r = roadOf(sheet, s.on.road); return r ? (s.to-s.from)*polylineLength(shapeOf(sheet,r,solved).line)/feetToPixels(sheet,1) : 0; });
         const before = span ? lengths.slice(0,span.indexOf(surface)).reduce((a,b)=>a+b,0) : 0;
         const full = span ? lengths.reduce((a,b)=>a+b,0) : feet;
         let painted = C.stretches(surface.pattern, full, phase - before);
@@ -1163,11 +1209,12 @@
       // buffered bike lane adds a second 6" line inside it (711-002 sheet 2).
       const bike = lane => lane >= 0 && lane < road.lanes && Boolean(bikeType(road, lane));
       const independentBike = independentBikeRoad(road);
-      // A line drawn with its conflict stretches 2'-4' dotted (default lines
-      // only; user lines on the target still draw over them).
+      // A line drawn with its conflict stretches 2'-4' dotted. Lines drawn by
+      // hand on the target replace the default (dots included) under them.
       const drawLine = (k, points, base, key, options) => {
         // The editor selects a road line's default like a drawn line; once it
         // is edited, the line drawn in its place replaces it everywhere.
+        const noted = base;
         if (key) { lines.noteDefault(sheet, key, base); if (lines.replaced(sheet, key)) base = null; }
         // Bike paths take precedence over default vehicle/ramp markings. In
         // particular a ramp's yellow edge must not run through a bike buffer.
@@ -1200,31 +1247,46 @@
         }
         const ranges = dotted.get(k);
         if (!ranges?.length) return lines.drawTarget(sheet, key, points, base, group, clips, options);
-        const total = polylineLength(shape.line);
-        if (key) lines.drawTarget(sheet, key, points, null, group, clips, options);
-        let at = 0;
-        for (const [f0, f1, kind] of ranges) {
-          if (base && f0 * total > at) lines.drawTarget(sheet, null, stationSlice(shape, points, at, f0 * total), base, group, clips, options);
-          // Dotted conflict lines carry across the crossing road, untrimmed; a
-          // weaving gap has no line at all.
-          if (kind !== "blank") {
-            const lane = bikeType(road,k) ? k : k-1;
-            const conflictShape=solved?bikeMarkingShape(sheet,road,lane,shape,solved):shape;
-            // Independent edges already follow this exposed pavement edge,
-            // so solid and dotted stretches must not offset it a second time.
-            const extra=independentBike?0:bikePavementExtra(sheet,road,conflictShape,lane,k-lane);
-            const conflictPoints=extra?offset(points,extra):points;
-            const centerLength = polylineLength(shape.line), scale = feetToPixels(sheet,1);
-            const start = f0*centerLength/scale, length = (f1-f0)*centerLength/scale;
-            const phase = lanePhase(sheet,road,lane,solved)/scale + start;
-            for (const [a,b] of window.StripeMaker.markingCatalog.stretches("dotted",length,phase)) {
-              const p0 = f0+(a*scale/centerLength), p1 = f0+(b*scale/centerLength);
-              lines.drawTarget(sheet,null,stationSlice(shape,conflictPoints,p0*centerLength,p1*centerLength),{style:"solid",color:"white"},group,crosswalkCuts,options);
-            }
-          }
-          at = f1 * total;
+        const total = polylineLength(shape.line), scale = feetToPixels(sheet,1);
+        const lane = bikeType(road,k) ? k : k-1;
+        const conflictShape=solved?bikeMarkingShape(sheet,road,lane,shape,solved):shape;
+        // Independent edges already follow this exposed pavement edge,
+        // so solid and dotted stretches must not offset it a second time.
+        const extra=independentBike?0:bikePavementExtra(sheet,road,conflictShape,lane,k-lane);
+        const conflictPoints=extra?offset(points,extra):points;
+        // The conflict ranges are centerline stations; Markings › Longitudinal
+        // measures along the line itself. Map between the two sample by sample.
+        const cAlong=measurePolyline(shape.line).along, pAlong=measurePolyline(points).along, pTotal=pAlong.at(-1)||1;
+        const remap=(s,from,to)=>{
+          if(from.length!==to.length)return s/(from.at(-1)||1)*to.at(-1);
+          let i=1;while(i<from.length-1&&from[i]<s)i++;
+          const f=Math.max(0,Math.min(1,(s-from[i-1])/((from[i]-from[i-1])||1)));
+          return to[i-1]+(to[i]-to[i-1])*f;
+        };
+        // The default: the line with its conflict stretches 2'-4' dotted, and
+        // nothing in a weaving gap. Each piece is selectable in the line editor.
+        const parts=[];let at=0;
+        for (const [f0,f1,kind] of ranges) {
+          if (f0*total>at) parts.push({a:at,b:f0*total,line:noted});
+          parts.push({a:f0*total,b:f1*total,line:kind==="blank"?null:BIKE_CONFLICT_LINE,dots:true});
+          at=Math.max(at,f1*total);
         }
-        if (base && at < total) lines.drawTarget(sheet, null, stationSlice(shape, points, at, total), base, group, clips, options);
+        if (at<total) parts.push({a:at,b:total,line:noted});
+        if (key) lines.noteDefault(sheet,key,noted,parts.filter(p=>p.line&&p.b-p.a>1e-6).map(p=>({from:remap(p.a,cAlong,pAlong)/pTotal,to:remap(p.b,cAlong,pAlong)/pTotal,line:p.line})));
+        // Lines drawn by hand go over it, and nothing of the default shows under them.
+        if (key) lines.drawTarget(sheet, key, points, null, group, clips, options);
+        const covered=key?lines.covered(sheet,key).map(([f,t])=>[remap(Math.min(f,t)*pTotal,pAlong,cAlong),remap(Math.max(f,t)*pTotal,pAlong,cAlong)]):[];
+        const open=(a,b)=>covered.reduce((out,[c0,c1])=>out.flatMap(([x,y])=>y<=c0||x>=c1?[[x,y]]:[...(x<c0?[[x,c0]]:[]),...(y>c1?[[c1,y]]:[])]),[[a,b]]).filter(([x,y])=>y-x>1e-6);
+        for (const p of parts) {
+          if (!p.line) continue;
+          if (!p.dots) { if (!base) continue; for (const [a,b] of open(p.a,p.b)) lines.drawTarget(sheet, null, stationSlice(shape, points, a, b), base, group, clips, options); continue; }
+          // Dotted conflict lines carry across the crossing road, untrimmed.
+          const start = p.a/scale, length = (p.b-p.a)/scale;
+          const phase = lanePhase(sheet,road,lane,solved)/scale + start;
+          for (const [a,b] of window.StripeMaker.markingCatalog.stretches("dotted",length,phase))
+            for (const [x,y] of open(p.a+a*scale,p.a+b*scale))
+              lines.drawTarget(sheet,null,stationSlice(shape,conflictPoints,x,y),{style:"solid",color:"white"},group,crosswalkCuts,options);
+        }
       };
       for (let k = 0; k <= road.lanes; k++) {
         const gap=shape.gapEnds?.some(ends=>ends[k]?.width>0);
@@ -1269,7 +1331,7 @@
         const throughSide = into >= 0 && (into > 0 ? k === into : k === into + 1);
         if (throughSide && bikeType(road, into) === "bufferedBike") {
           const offset = inchesToPixels(sheet, BIKE_BUFFER_INCHES) * (into === k ? 1 : -1);
-          drawLine(k, boundary(markingShape, k, offset), { style: "solid", color: "white" }, null, { edge: true });
+          drawLine(k, boundary(markingShape, k, offset), { style: "solid", color: "white" }, solved ? `r:${road.id}:${k}:b` : null, { edge: true });
         }
       }
       // Once the bike lane crosses inward, the pavement's outside edge
@@ -1852,6 +1914,8 @@
       const band = document.createElementNS(SVG, "path");
       band.setAttribute("class", `roadBand goreBand${gore.key === selectedGore ? " selected" : ""}`);
       band.setAttribute("d", `${pathData(outline)}Z`);
+      // Between two concrete roads the gore is concrete too.
+      if (gore.key.split("|").every(end => isConcrete(roadOf(sheet, Number(end.split(":")[0]))))) paveConcrete(band);
       pavement.append(band);
       if (gore.key === selectedGore) {
         const ring = band.cloneNode();
@@ -2054,6 +2118,7 @@
       // Each road edge is tagged with its road and side (L, R, or the S and E end
       // caps), so median points on it can be anchored there and follow the road.
       for (const road of sheet.roads) {
+        if (hugging(sheet, road)) continue;
         const shape = shapeOf(sheet, road, solved);
         // With a shoulder the outer edge is the shoulder's, so medians and
         // other snapped points sit on (and follow) the shoulder edge.
@@ -2065,7 +2130,9 @@
           edges.push(edge);
         }
         corners.push(...[["L", 0], ["L", 1], ["R", 0], ["R", 1]].map(([side, f]) => ({ ...sides[side][f ? sides[side].length - 1 : 0], on: { road: road.id, side, f } })));
-        paved.push([...left, ...[...right].reverse()]);
+        const ring = [...left, ...[...right].reverse()];
+        if (isSidewalk(road)) ring.sidewalk = true;
+        paved.push(ring);
       }
       const candidates = goreCandidates(sheet, solved);
       for (const gore of sheet.gores) {
@@ -2098,7 +2165,7 @@
       const area = points => {
         const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
         for (const p of points) Object.assign(box, { x0: Math.min(box.x0, p.x), y0: Math.min(box.y0, p.y), x1: Math.max(box.x1, p.x), y1: Math.max(box.y1, p.y) });
-        return { points, box };
+        return { points, box, ...(points.sidewalk ? { sidewalk: true } : {}) };
       };
       return (solved.pavementEdges = { corners, edges, byKey, paved: paved.map(area), holes: holes.map(area) });
     }
@@ -2115,8 +2182,9 @@
     // isn't paved; points on lane lines, edge lines, or edges buried under
     // other pavement are paved all around.
     const EDGE_PROBE_INCHES = 6;
-    function outerEdge(sheet, solved, p) {
-      const { paved, holes } = pavementEdges(sheet, solved);
+    function outerEdge(sheet, solved, p, roadsOnly = false) {
+      let { paved, holes } = pavementEdges(sheet, solved);
+      if (roadsOnly) paved = paved.filter(area => !area.sidewalk);
       const r = inchesToPixels(sheet, EDGE_PROBE_INCHES);
       for (let k = 0; k < 16; k++) {
         const q = { x: p.x + r * Math.cos(k * Math.PI / 8), y: p.y + r * Math.sin(k * Math.PI / 8) };
@@ -2200,6 +2268,161 @@
           if (best) Object.assign(on,best.edge.on,{f:fractionAt(best.edge,best.at.s)});
         }
       }
+    }
+    // Sidewalks along pavement and medians. A sidewalk node snapped beside a
+    // road's pavement edge (shoulder included), an intersection curb, a
+    // marked gore edge or a median outline sits half a sidewalk width off it,
+    // so the sidewalk's side is right at the edge, and its joint keeps
+    // `hug: { on: <edge anchor + f>, d }` (d: signed feet off the edge, along
+    // its left normal), following the edge as it moves. A sidewalk section
+    // whose two nodes both hug runs along the edges between them (around
+    // curves, intersection corners and across road nodes, as median outlines
+    // do) instead of its own curve. Those sections are left out of
+    // pavementEdges (their shape depends on it).
+    const hugKey = on => on.medianId != null ? `median:${on.medianId}` : medianAnchorKey(on);
+    const hugging = (sheet, road) => isSidewalk(road) && road.ends.every(end => jointOf(sheet, end.joint)?.hug);
+    function hugTargets(sheet, solved) {
+      if (solved.hugTargets) return solved.hugTargets;
+      const { edges } = pavementEdges(sheet, solved), list = [], byKey = new Map();
+      for (const edge of edges) {
+        if (!edge.on || edge.length < 2) continue;
+        if (edge.on.road != null) {
+          const road = sheet.roads.find(r => r.id === edge.on.road);
+          if (!road || isSidewalk(road) || !["L", "R"].includes(edge.on.side)) continue;
+        } else if (edge.on.gore && !["e1", "e2"].includes(edge.on.side)) continue;
+        list.push(edge); byKey.set(hugKey(edge.on), edge);
+      }
+      for (const median of sheet.medians ?? []) {
+        if (median.drivable || median.points.length < 3) continue;
+        const outline = medianOutline(sheet, solved, median.points), edge = [...outline, outline[0]];
+        edge.on = { medianId: median.id }; edge.closed = true;
+        list.push(edge); byKey.set(hugKey(edge.on), edge);
+      }
+      return (solved.hugTargets = { list, byKey });
+    }
+    const edgeNormal = (edge, s) => {
+      const i = Math.max(0, Math.min(edge.length - 2, Math.floor(s)));
+      const t = unit({ x: edge[i + 1].x - edge[i].x, y: edge[i + 1].y - edge[i].y });
+      return { x: -t.y, y: t.x };
+    };
+    function hugPoint(sheet, edge, hug) {
+      const at = pointAtFraction(edge, hug.on.f), n = edgeNormal(edge, nearestOn(edge, at).s), d = feetToPixels(sheet, hug.d);
+      return { x: at.x + n.x * d, y: at.y + n.y * d, edgePoint: { x: at.x, y: at.y } };
+    }
+    function sidewalkHugSnap(sheet, solved, point, width, radius = SNAP_PIXELS / sheet.view.scale) {
+      const half = feetToPixels(sheet, width) / 2;
+      let best = null;
+      for (const edge of hugTargets(sheet, solved).list) {
+        const at = nearPavement(edge, point, half + radius);
+        if (!at) continue;
+        const miss = Math.min(at.distance, Math.abs(at.distance - half));
+        if (miss > radius || (best && miss >= best.miss)) continue;
+        const n = edgeNormal(edge, at.s);
+        let side = (point.x - at.x) * n.x + (point.y - at.y) * n.y >= 0 ? 1 : -1;
+        if (edge.on.road != null) {
+          // A road edge: the sidewalk goes on the side away from the road.
+          const road = sheet.roads.find(r => r.id === edge.on.road), c = nearestOn(shapeOf(sheet, road, solved).line, at);
+          side = (at.x - c.x) * n.x + (at.y - c.y) * n.y >= 0 ? 1 : -1;
+          if (!outerEdge(sheet, solved, at, true)) continue;
+        } else if (edge.on.medianId == null) {
+          // A curb or gore: the unpaved side, when only one is.
+          const { paved, holes } = pavementEdges(sheet, solved);
+          const free = [1, -1].filter(k => { const q = { x: at.x + n.x * k * half, y: at.y + n.y * k * half }; return !paved.some(a => insideArea(a, q)) || holes.some(a => insideArea(a, q)); });
+          if (!free.length) continue;
+          if (free.length === 1) side = free[0];
+        }
+        best = { miss, x: at.x + n.x * side * half, y: at.y + n.y * side * half, hug: { on: { ...edge.on, f: fractionAt(edge, at.s) }, d: side * width / 2 } };
+      }
+      return best && { x: best.x, y: best.y, hug: best.hug };
+    }
+    // Hugging joints follow their edges; returns whether any moved. An edge
+    // that's gone drops the anchor and leaves the node where it is.
+    function anchorSidewalks(sheet, solved) {
+      const joints = sheet.joints.filter(joint => joint.hug);
+      if (!joints.length) return false;
+      const { byKey } = hugTargets(sheet, solved);
+      let moved = false;
+      for (const joint of joints) {
+        const edge = byKey.get(hugKey(joint.hug.on));
+        if (!edge) { delete joint.hug; moved = true; continue; }
+        const p = hugPoint(sheet, edge, joint.hug);
+        if (Math.hypot(p.x - joint.x, p.y - joint.y) > 1e-6) { joint.x = p.x; joint.y = p.y; moved = true; }
+      }
+      return moved;
+    }
+    // After a road is cut, hugging joints on it re-anchor to the piece they're beside.
+    function rehomeHugs(sheet, roads) {
+      const ids = roads.map(road => road.id), hugs = sheet.joints.filter(joint => ids.includes(joint.hug?.on.road));
+      if (!hugs.length) return;
+      const edges = hugTargets(sheet, solve(sheet)).list.filter(edge => ids.includes(edge.on.road));
+      for (const joint of hugs) {
+        const edge = byKeyNear(edges, joint.hug.on.side, hugPointRaw(joint));
+        if (edge) Object.assign(joint.hug.on, edge.edge.on, { f: fractionAt(edge.edge, edge.at.s) });
+      }
+    }
+    const hugPointRaw = joint => ({ x: joint.x, y: joint.y });
+    function byKeyNear(edges, side, p) {
+      let best = null;
+      for (const edge of edges) {
+        if (edge.on.side !== side) continue;
+        const at = nearestOn(edge, p);
+        if (at && (!best || at.distance < best.at.distance)) best = { edge, at };
+      }
+      return best;
+    }
+    // A stretch of an edge between arc-length positions s0 and s1 (closed
+    // outlines go the shorter way round).
+    function edgeSlice(edge, s0, s1) {
+      const along = [0];
+      for (let i = 1; i < edge.length; i++) along.push(along[i - 1] + Math.hypot(edge[i].x - edge[i - 1].x, edge[i].y - edge[i - 1].y));
+      const total = along.at(-1);
+      const pointAt = s => { s = ((s % total) + total) % total; const [, p] = resample(edge, 1, s); return { x: p.x, y: p.y }; };
+      let span = s1 - s0;
+      if (edge.closed) { span = ((span % total) + total) % total; if (span > total / 2) span -= total; }
+      const out = [pointAt(s0)], dir = Math.sign(span);
+      if (dir) {
+        const inside = [];
+        for (let k = -1; k <= 1; k++) for (let i = 0; i < edge.length; i++) {
+          const s = along[i] + k * total, t = (s - s0) * dir;
+          if (t > 1e-6 && t < Math.abs(span) - 1e-6 && (edge.closed || k === 0)) inside.push({ t, p: edge[i] });
+        }
+        inside.sort((a, b) => a.t - b.t);
+        for (const { p } of inside) if (Math.hypot(p.x - out.at(-1).x, p.y - out.at(-1).y) > 1e-6) out.push({ x: p.x, y: p.y });
+      }
+      out.push(pointAt(s0 + span));
+      return out;
+    }
+    function hugLine(sheet, road, solved) {
+      if (!hugging(sheet, road)) return null;
+      const [ja, jb] = road.ends.map(end => jointOf(sheet, end.joint));
+      const { byKey } = hugTargets(sheet, solved), ea = byKey.get(hugKey(ja.hug.on)), eb = byKey.get(hugKey(jb.hug.on));
+      if (!ea || !eb) return null;
+      const A = hugPoint(sheet, ea, ja.hug), B = hugPoint(sheet, eb, jb.hug);
+      let path;
+      if (ea === eb) {
+        const total = polylineLength(ea);
+        path = edgeSlice(ea, ja.hug.on.f * total, jb.hug.on.f * total);
+      } else {
+        if (ea.closed || eb.closed) return null;
+        const leg = medianLegs(sheet, solved, [{ ...A.edgePoint, on: ja.hug.on }, { ...B.edgePoint, on: jb.hug.on }])[0];
+        if (!leg || leg.length < 2) return null;
+        path = [...leg, B.edgePoint];
+      }
+      // Not a detour round a block: the edge path stays near the straight line.
+      const chord = Math.hypot(B.x - A.x, B.y - A.y), length = polylineLength(path);
+      if (path.length < 2 || length > 3 * chord + feetToPixels(sheet, 50)) return null;
+      const half = feetToPixels(sheet, road.laneWidth) / 2;
+      const normals = path.map((p, i) => {
+        const a = path[Math.max(0, i - 1)], b = path[Math.min(path.length - 1, i + 1)], t = unit({ x: b.x - a.x, y: b.y - a.y });
+        return { x: -t.y, y: t.x };
+      });
+      const side = Math.hypot(path[0].x + normals[0].x * half - A.x, path[0].y + normals[0].y * half - A.y)
+        <= Math.hypot(path[0].x - normals[0].x * half - A.x, path[0].y - normals[0].y * half - A.y) ? 1 : -1;
+      const line = path.map((p, i) => ({ x: p.x + normals[i].x * side * half, y: p.y + normals[i].y * side * half }));
+      const ends = [solved.get(`${road.id}:0`), solved.get(`${road.id}:1`)];
+      if (ends[0]) line[0] = { x: ends[0].x, y: ends[0].y };
+      if (ends[1]) line[line.length - 1] = { x: ends[1].x, y: ends[1].y };
+      return line.filter((p, i) => !i || Math.hypot(p.x - line[i - 1].x, p.y - line[i - 1].y) > 1e-6);
     }
     // A median's drawn outline: between two points on the same pavement edge it
     // follows that edge (a curved road's edge, say) instead of cutting across.
@@ -2851,6 +3074,10 @@
         const lane=bikeType(road,k)?k:bikeType(road,k-1)?k-1:null;
         const markingShape=lane==null?shape:bikeMarkingShape(sheet,road,lane,shape,solved);
         targets.push({key:`r:${road.id}:${k}`,points:bikeEdgeLine(sheet,road,markingShape,k),on:{road:road.id,k},edge:k===0||k===road.lanes});
+        // A buffered bike lane's second line (drawn by drawRoad) is a target too.
+        const split=k>0&&k<road.lanes&&Boolean(bikeType(road,k-1))!==Boolean(bikeType(road,k)), into=split?(bikeType(road,k)?k:k-1):-1;
+        if(into>=0&&(into>0?k===into:k===into+1)&&bikeType(road,into)==="bufferedBike")
+          targets.push({key:`r:${road.id}:${k}:b`,points:boundary(markingShape,k,inchesToPixels(sheet,BIKE_BUFFER_INCHES)*(into===k?1:-1)),on:{road:road.id,k,buffer:true},edge:true});
       }
       const center = centerTarget(sheet, road, shape);
       if (center) targets.push({ ...center, on: { road: road.id, k: "C" } });
@@ -2908,6 +3135,7 @@
           // A sidewalk's corner is concrete, with no lines to carry round.
           if (isSidewalk(a.road)) { band.setAttribute("class", "sidewalkBand"); paveSidewalk(band, a.road); layers.pavement.append(band); continue; }
           band.setAttribute("class", "roadBand");
+          if (isConcrete(a.road)) paveConcrete(band);
           layers.pavement.append(band);
           // Corner markings obey the same traveled-way trimming as road lines.
           const cuts = here.map(({ road }) => {
@@ -3061,8 +3289,20 @@
         if (!drag) window.StripeMaker.intersections?.alignLinks(sheet);
         window.StripeMaker.roadWidths.withSnapshot(sheet,()=>{
         if(sheet.speedZones)sheet.speedZones=sheet.speedZones.filter(z=>sheet.roads.some(r=>r.id===z.road));
-        if (sheet.surfaces) sheet.surfaces = sheet.surfaces.filter(s => sheet.roads.some(road => road.id === s.on.road && s.on.lane < road.lanes));
+        // Colored pavement goes with its lane: a road lane, or an intersection's
+        // approach lane or movement.
+        if (sheet.surfaces) sheet.surfaces = sheet.surfaces.filter(s => {
+          if (s.on?.intersection != null) {
+            const item = sheet.intersections?.find(i => i.id === s.on.intersection);
+            if (!item) return false;
+            if (s.on.movement != null) return item.movements?.some(m => m.id === s.on.movement);
+            const a = item.approaches.find(x => x.id === s.on.approach);
+            return Boolean(a && (s.on.incoming ? a.inLanes : a.outLanes)?.includes(s.on.lane));
+          }
+          return sheet.roads.some(road => road.id === s.on.road && s.on.lane < road.lanes);
+        });
         solved = solve(sheet);
+        if (anchorSidewalks(sheet, solved)) solved = solve(sheet);
         medianKey = medianGeometryKey(sheet);
         anchorMedians(sheet, solved);
         const roadKey = roadDrawingKey(sheet, medianGeometryKey(sheet));
@@ -3310,6 +3550,12 @@
       overlay.classList.toggle("drawing", Boolean(drawing || medianDraw));
       const seen = new Set();
       const colors = overlay.hidden ? new Map() : nodeColors(sheet);
+      // Sidewalks sharing a joint share one node, so redraw them together.
+      if (only && !overlay.hidden) {
+        only = new Set(only);
+        for (const road of sheet.roads) if (only.has(road.id) && isSidewalk(road))
+          for (const end of road.ends) for (const item of attachments(sheet, jointOf(sheet, end.joint), solved)) only.add(item.road.id);
+      }
       workspace.style.setProperty("--roadColor", (selectedRoad && colors.get(`${selectedRoad.id}:0:0`)) || "#ffdf00");
       if (!overlay.hidden) {
         for (const road of sheet.roads) {
@@ -3328,13 +3574,15 @@
               button.setAttribute("aria-expanded", String(button === menuNode?.button));
               const color = colors.get(key);
               button.style.backgroundImage = color ? nodeIcon(color, isSidewalk(road)) : "";
+              const owner = sidewalkNodeOwner(sheet, road, e, solved);
+              button.hidden = Boolean(owner && (owner.road !== road || owner.e !== e));
               const at = place(button, nodePoint(sheet, road, e, lane, solved));
               const inward = inwardAt(shape.line, e);
               const travel = laneHeading(sheet, shape, e, lane);
               const angle = Math.atan2(travel.y, travel.x) + (window.StripeMaker.traffic.reversed ? Math.PI : 0);
               button.style.setProperty("--angle", `${angle}rad`);
               // The wedge sits past the arrow and narrows toward the lane's zero-width end.
-              button.taper.hidden = !tapered;
+              button.taper.hidden = !tapered || button.hidden;
               button.taper.style.left = `${at.x + inward.x * TAPER_BADGE_PIXELS}px`;
               button.taper.style.top = `${at.y + inward.y * TAPER_BADGE_PIXELS}px`;
               button.taper.style.setProperty("--angle", `${angle - (window.StripeMaker.traffic.reversed ? Math.PI : 0) + (e ? 0 : Math.PI)}rad`);
@@ -3357,7 +3605,7 @@
       drawDrawingCursor();
       drawCurveGuides(sheet, solved);
       controlButtons.forEach((button, e) => {
-        const handle = selectedRoad && curveAngle(selectedRoad)==null && !drawing && openCurves.has(`${selectedRoad.id}:${e}`) ? handlePoint(sheet, selectedRoad, e, solved) : null;
+        const handle = selectedRoad && curveAngle(selectedRoad)==null && !drawing && openCurves.has(`${selectedRoad.id}:${e}`) && !atSidewalkJunction(sheet, selectedRoad, e, solved) ? handlePoint(sheet, selectedRoad, e, solved) : null;
         button.hidden = !handle;
         controlLines[e].setAttribute("visibility", handle ? "visible" : "hidden");
         if (!handle) return;
@@ -3595,7 +3843,7 @@
         const links = laneLinks(sheet, joint);
         for (const l of links) {
           // Two-way tracks are separated facilities, not keyhole lanes.
-          if (!bikeType(l.from, l.fromLane) || bikeType(l.from, l.fromLane) === "twoWayBike") continue;
+          if (!bikeType(l.from, l.fromLane) || bikeType(l.from, l.fromLane) === "twoWayBike" || l.to.noBikeLanes) continue;
           const fed = new Set(links.filter(x => x.to === l.to).map(x => x.toLane));
           // Through lanes are on the bike lane's inside: its left on the right
           // half of the road, its right on the left half.
@@ -3633,7 +3881,8 @@
           const solved = solve(sheet), incoming = travelAt(road, 1, solved);
           const through = [...counts].sort((p, q) => q[1] - p[1] ||
             dot(incoming, travelAt(q[0], 0, solved)) - dot(incoming, travelAt(p[0], 0, solved)))[0]?.[0];
-          if (!through) continue;
+          // A road set to No bike lanes never takes one on: the bike lane ends.
+          if (!through || through.noBikeLanes) continue;
           const crossing = sheet.roads.some(o => o !== through && o !== road && o.ends[0].joint === joint.id && o !== pairOf(sheet, through));
           if (!crossing && !road.laneTypes[lane].inherited) continue;
           const edge = right ? through.lanes - 1 : 0;
@@ -3658,7 +3907,7 @@
     function carryBikeLanes(sheet) {
       const destinations = new Set(sheet.joints.flatMap(j => laneLinks(sheet, j)).map(l => `${l.to.id}:${l.toLane}`));
       for (const road of sheet.roads) for (const [lane, type] of Object.entries(road.laneTypes ?? {})) {
-        if (type.inherited && !destinations.has(`${road.id}:${lane}`)) delete road.laneTypes[lane];
+        if (type.inherited && (road.noBikeLanes || !destinations.has(`${road.id}:${lane}`))) delete road.laneTypes[lane];
       }
       for (let pass = 0, again = true; again && pass <= sheet.roads.length; pass++) {
         again = false;
@@ -3669,7 +3918,7 @@
           if (from.ends[0].joint === joint.id && to.ends[1].joint === joint.id) [from, fromLane, to, toLane] = [to, toLane, from, fromLane];
           if (from.ends[1].joint !== joint.id || to.ends[0].joint !== joint.id) continue;
           const source = from.laneTypes?.[fromLane], own = to.laneTypes?.[toLane];
-          if (own && !own.inherited) continue;
+          if (to.noBikeLanes || own && !own.inherited) continue;
           if (source && (own?.type !== source.type || own?.width !== source.width)) {
             (to.laneTypes ??= {})[toLane] = { type: source.type, width: source.width, inherited: true };
             again = true;
@@ -4396,9 +4645,20 @@
           if (!points.length || !samePoint(points.at(-1), q)) points.push(q);
         }
         if (points.length > 1 && samePoint(points[0], points.at(-1))) points.pop();
-        return points.length > 2 ? { points } : { reason: "small" };
+        const kept = dropEdgeRuns(points);
+        return kept.length > 2 ? { points: kept } : { reason: "small" };
       }
       return { reason: "open" };
+    }
+    // A run of fill points anchored to the same pavement edge needs only its
+    // first and last: the median outline follows that edge between them
+    // (medianLegs), curves included, so the points in between only add
+    // handles. Points at a crossing of two edges (or off any edge) stay.
+    function dropEdgeRuns(points) {
+      const key = p => p.on && !p.on.crossing ? medianAnchorKey(p.on) : null, n = points.length;
+      if (n < 4) return points;
+      const kept = points.filter((p, i) => { const k = key(p); return !k || k !== key(points[(i + n - 1) % n]) || k !== key(points[(i + 1) % n]); });
+      return kept.length > 2 ? kept : points;
     }
     // Boundary of the 4-connected filled cells, following cell edges with the
     // area on the right; returns the turning vertices in cell coordinates.
@@ -4876,6 +5136,9 @@
       }
       document.getElementById("keepWidthAtJoins").disabled=!selectedRoad;
       document.getElementById("keepWidthAtJoins").checked=Boolean(selectedRoad?.keepWidthAtJoins);
+      document.getElementById("noBikeLanes").disabled=!selectedRoad;
+      document.getElementById("noBikeLanes").checked=Boolean(selectedRoad?.noBikeLanes);
+      document.getElementById("roadPavement").value=(selectedRoad?isConcrete(selectedRoad):defaults.pavement==="concrete")?"concrete":"asphalt";
       autoTapersInput.disabled = !ready;
       autoTapersInput.checked = Boolean(sheet?.autoTapers);
       const candidate = selectedGore && solved && goreCandidates(sheet, solved).get(selectedGore);
@@ -4953,9 +5216,11 @@
         ? "Direct lane connection. Click to join the edge lane; release Shift to add beside it."
         : "Click to add beside this road. Hold Shift to connect directly to its edge lane.";
       else if (drawing?.sidewalk) hint.textContent = drawing.start || drawing.end
-        ? "Click the next node, another sidewalk's node to join it, or a crosswalk end to carry on from it. Keep clicking to continue; double-click or press Esc to finish."
-        : "Click where the sidewalk starts, another sidewalk's node to continue from it, or a crosswalk end to start in line with it.";
-      else if (isSidewalk(selectedRoad) && !drawing) hint.textContent = `${selectedRoad.sidewalk === "path" ? "Shared use path" : "Sidewalk"} selected. Drag a node to move its end, onto another sidewalk's node to join them, or onto a crosswalk end to line it up with the crosswalk. Right-click a node for more.`;
+        ? (snapTarget?.tee ? "Click to join the side of this sidewalk. The junction becomes one node."
+          : "Click the next node, another sidewalk's node or side to join it, or a crosswalk end to carry on from it. Keep clicking to continue; double-click or press Esc to finish.")
+        : snapTarget?.tee ? "Click to start from the side of this sidewalk. The junction becomes one node."
+          : "Click where the sidewalk starts, another sidewalk's node or side to branch from it, or a crosswalk end to start in line with it.";
+      else if (isSidewalk(selectedRoad) && !drawing) hint.textContent = `${selectedRoad.sidewalk === "path" ? "Shared use path" : "Sidewalk"} selected. Drag a node to move its end, onto another sidewalk's node or side to join them, or onto a crosswalk end to line it up with the crosswalk. A junction moves as one node. Right-click a node for more.`;
       else if (drawing?.bike) hint.textContent = drawing.start || drawing.end
         ? "Click the next bike lane node. Keep clicking to continue; double-click or press Esc to finish."
         : "Click the standalone bike lane's start point, then its next node.";
@@ -5180,6 +5445,7 @@
         selectedRoad = road;
       }
       const moving = jointOf(sheet, road.ends[e].joint);
+      delete road.ends[e].tee;
       // A physical lane join supersedes a separate curve constraint.
       curveLinks.unlink(sheet,road.ends[e].curveLink);
       curveLinks.unlink(sheet,target.road.ends[target.e].curveLink);
@@ -5269,6 +5535,44 @@
       joint.x += target.x - now.x;
       joint.y += target.y - now.y;
     }
+    // A sidewalk end snaps onto the side of another sidewalk (anywhere over it,
+    // or just off its edge), away from that sidewalk's ends: the snap point is
+    // on its centerline, where the two will share one joint.
+    function sidewalkEdgeSnap(sheet, solved, point, exclude = [], radius = SNAP_PIXELS / sheet.view.scale) {
+      let best = null;
+      for (const road of sheet.roads) {
+        if (!isSidewalk(road) || exclude.includes(road)) continue;
+        const line = shapeOf(sheet, road, solved).line, half = feetToPixels(sheet, road.laneWidth) / 2;
+        const total = polylineLength(line), clear = Math.max(2 * half, radius);
+        if (total <= 2 * clear) continue;
+        let walked = 0;
+        for (let i = 0; i < line.length - 1; i++) {
+          const p = line[i], q = line[i + 1], length = Math.hypot(q.x - p.x, q.y - p.y);
+          const f = length ? Math.max(0, Math.min(1, ((point.x - p.x) * (q.x - p.x) + (point.y - p.y) * (q.y - p.y)) / (length * length))) : 0;
+          const at = { x: p.x + (q.x - p.x) * f, y: p.y + (q.y - p.y) * f };
+          const distance = Math.hypot(at.x - point.x, at.y - point.y), along = walked + length * f;
+          walked += length;
+          if (distance > half + radius || along < clear || along > total - clear || (best && distance >= best.distance)) continue;
+          best = { x: at.x, y: at.y, distance, tee: { road, t: (i + f) / (line.length - 1) } };
+        }
+      }
+      return best && { x: best.x, y: best.y, tee: best.tee };
+    }
+    // Tees a free sidewalk end onto another sidewalk's side: that sidewalk is
+    // cut there (shape kept) and the end joins the cut's joint, so the junction
+    // is one node and moves as one. The end carries no lane link (`tee`).
+    function teeSidewalk(sheet, road, e, point) {
+      const own = jointOf(sheet, road.ends[e].joint);
+      if (attachments(sheet, own).length > 1) return false;
+      const target = sidewalkEdgeSnap(sheet, solve(sheet), point, [road], 1 / sheet.view.scale + 0.5)?.tee;
+      if (!target) return false;
+      const { joint } = cutRoad(sheet, target.road, target.t);
+      curveLinks.unlink(sheet, road.ends[e].curveLink);
+      openCurves.delete(`${road.id}:${e}`);
+      road.ends[e] = { joint: joint.id, sign: 1, length: null, tee: true };
+      sheet.joints.splice(sheet.joints.indexOf(own), 1);
+      return true;
+    }
     // Moves each joint so its root road ends up where it was before a change.
     function reanchor(sheet, before, joints) {
       const after = solve(sheet);
@@ -5295,9 +5599,13 @@
       const remaining = new Map(here.map(item => [item.road.id, item]));
       let first = true;
       while (remaining.size) {
-        const rootId = remaining.has(joint.root) ? joint.root : remaining.keys().next().value;
+        const rootId = remaining.has(joint.root) && !remaining.get(joint.root).end.tee ? joint.root
+          : ([...remaining].find(([, item]) => !item.end.tee)?.[0] ?? remaining.keys().next().value);
         const group = new Set([rootId]);
         remaining.delete(rootId);
+        // Tee ends have no lane links; they stay on the through walk's joint.
+        if (first && !here.find(item => item.road.id === rootId).end.tee)
+          for (const [id, item] of [...remaining]) if (item.end.tee) { group.add(id); remaining.delete(id); }
         for (let grew = true; grew;) {
           grew = false;
           for (const { a, b } of joint.links) {
@@ -5325,6 +5633,7 @@
       // An end left on its own with no curve set goes back to pulling straight.
       for (const result of results) {
         const alone = attachments(sheet, result);
+        if (alone.length === 1) delete alone[0].end.tee;
         if (alone.length === 1 && alone[0].end.length == null) {
           result.dir = null;
           alone[0].end.sign = 1;
@@ -5340,6 +5649,7 @@
       const at = before.get(`${road.id}:${e}`);
       joint.links = joint.links.filter(link => link.a !== road.id && link.b !== road.id);
       road.ends[e] = { ...road.ends[e], joint: newJoint(sheet, at, road.id, at.travel).id, sign: 1 };
+      delete road.ends[e].tee;
       regroup(sheet, joint, before);
     }
 
@@ -5703,6 +6013,27 @@
       if(partner)partner.keepWidthAtJoins=event.target.checked;
       changed();
     });
+    // No bike lanes: the road stays an ordinary road where it joins a bike
+    // lane. Lanes stop inheriting bike lane types, bike lanes aren't carried
+    // onto it, and keyholes don't reroute into it. Bike lanes set on the road
+    // by hand stay.
+    document.getElementById("noBikeLanes").addEventListener("change",event=>{
+      if(!selectedRoad)return;
+      for(const road of [selectedRoad,pairOf(sheets.selected,selectedRoad)].filter(Boolean)) {
+        if(event.target.checked)road.noBikeLanes=true; else delete road.noBikeLanes;
+      }
+      changed();
+    });
+    // Pavement: asphalt or concrete for the selected road (both sides of a
+    // two-way road), or the next road drawn when none is selected.
+    document.getElementById("roadPavement").addEventListener("change",event=>{
+      const concrete=event.target.value==="concrete";
+      if(!selectedRoad){defaults.pavement=event.target.value;return;}
+      for(const road of [selectedRoad,pairOf(sheets.selected,selectedRoad)].filter(Boolean)) {
+        if(concrete)road.surface="concrete"; else delete road.surface;
+      }
+      changed();
+    });
     autoTapersInput.addEventListener("change", () => {
       if (!sheets.selected) return;
       sheets.selected.autoTapers = autoTapersInput.checked;
@@ -5759,6 +6090,8 @@
         ...(road.arcAngle!=null?{arcAngle:-road.arcAngle}:{}),
         ...(road.clothoid?{clothoid:{start:-road.clothoid.end,end:-road.clothoid.start}}:{}),
         ...(road.arcLoop?{arcLoop:{radius:road.arcLoop.radius,heading:{x:-road.arcLoop.heading.x,y:-road.arcLoop.heading.y}}}:{}),
+        ...(road.noBikeLanes?{noBikeLanes:true}:{}),
+        ...(isConcrete(road)?{surface:"concrete"}:{}),
         ends: [1, 0].map(e => ({ joint: road.ends[e].joint, sign: -road.ends[e].sign, length: road.ends[e].length })),
       };
       if (road.shoulders) setShoulder(road, "L", 0);
@@ -6189,6 +6522,8 @@
         const shift = feetToPixels(sheet, (width(partner,1-fraction)-width(road,fraction))/2), normal = rightOf(direction);
         jointPoint = {x:m.x+normal.x*shift,y:m.y+normal.y*shift};
       }
+      // A sidewalk along an edge splits on its drawn line, not its unused curve.
+      if (hugging(sheet, road)) jointPoint = { x: line[lo].x + (line[hi].x - line[lo].x) * (pos - lo), y: line[lo].y + (line[hi].y - line[lo].y) * (pos - lo) };
       const joint = newJoint(sheet, jointPoint, road.id, direction);
       const rename = (at, from, to) => {
         window.StripeMaker.intersections?.rehomeRoad(sheet, from, 1, to, 1);
@@ -6219,7 +6554,7 @@
         from.tapers = Object.fromEntries(Object.entries(from.tapers ?? {}).filter(([key]) => !key.startsWith("1:")));
       };
       const piece = (from, ends) => {
-        const made = { id: nextId(sheet.roads), lanes: from.lanes, laneWidth: from.laneWidth, perLaneWidths: from.perLaneWidths, laneWidths: structuredClone(from.laneWidths ?? {}), laneEndWidths: structuredClone(from.laneEndWidths ?? {}), laneTypes: structuredClone(from.laneTypes ?? {}), ...(from.shoulders ? { shoulders: { ...from.shoulders } } : {}), ...(from.sidewalk ? { sidewalk: from.sidewalk } : {}), ends };
+        const made = { id: nextId(sheet.roads), lanes: from.lanes, laneWidth: from.laneWidth, perLaneWidths: from.perLaneWidths, laneWidths: structuredClone(from.laneWidths ?? {}), laneEndWidths: structuredClone(from.laneEndWidths ?? {}), laneTypes: structuredClone(from.laneTypes ?? {}), ...(from.shoulders ? { shoulders: { ...from.shoulders } } : {}), ...(from.sidewalk ? { sidewalk: from.sidewalk } : {}), ...(from.noBikeLanes ? { noBikeLanes: true } : {}), ...(isConcrete(from) ? { surface: "concrete" } : {}), ends };
         sheet.roads.push(made);
         return made;
       };
@@ -6243,8 +6578,15 @@
         partner.ends[1] = { joint: joint.id, sign: -1, length: pulls.after };
         joint.links.push({ a: partner.id, ai: 0, b: back.id, bi: 0 }, { a: road.id, ai: 0, b: back.id, bi: 0, pair: true, median });
         rehomeMedians(sheet, [partner, back]);
+        rehomeHugs(sheet, [partner, back]);
       }
       rehomeMedians(sheet, [road, after]);
+      rehomeHugs(sheet, [road, after]);
+      // Splitting a hugging sidewalk: the new node hugs the same edge.
+      if (isSidewalk(road) && [after.ends[1].joint, road.ends[0].joint].every(id => jointOf(sheet, id)?.hug)) {
+        const hug = sidewalkHugSnap(sheet, solve(sheet), joint, road.laneWidth, feetToPixels(sheet, 1))?.hug;
+        if (hug) joint.hug = hug;
+      }
       window.StripeMaker.markings?.rehome(sheet, placed);
       window.StripeMaker.longitudinal.rehome(sheet, lines, lineTargets(sheet, solve(sheet)), [road.id, after.id, partner?.id, back?.id]);
       window.StripeMaker.levels?.rehome(sheet, bridges, [[road.id, after.id], [partner?.id, back?.id]], crossSectionOf(sheet, solve(sheet)));
@@ -6299,6 +6641,8 @@
       snapTarget = snapLane(sheet, solved, point, e);
       if (drawing.sidewalk) {
         snapTarget ??= crosswalkSnap(sheet, solved, point, defaults.sidewalkWidths[defaults.sidewalkType], drawing.start ?? drawing.end);
+        snapTarget ??= sidewalkEdgeSnap(sheet, solved, point, [roadOf(sheet, drawing.last)].filter(Boolean));
+        snapTarget ??= sidewalkHugSnap(sheet, solved, point, defaults.sidewalkWidths[defaults.sidewalkType]);
         return snapTarget ? { x: snapTarget.x, y: snapTarget.y, target: snapTarget } : point;
       }
       const approach = !snapTarget && window.StripeMaker.intersections?.laneAt(sheet, { e }, point);
@@ -6411,6 +6755,7 @@
       const values = drawingDefaults();
       const road = { id: nextId(sheet.roads), lanes: values.lanes, laneWidth: values.laneWidth, perLaneWidths: values.perLaneWidths,
         ...(drawing.sidewalk ? { sidewalk: values.sidewalk } : {}),
+        ...(!drawing.sidewalk && defaults.pavement === "concrete" ? { surface: "concrete" } : {}),
         ...(!drawing.bike && !drawing.sidewalk && (defaults.shoulderLeft > 0 || defaults.shoulderRight > 0) ? { shoulders: { left: defaults.shoulderLeft || 0, right: defaults.shoulderRight || 0, ...(defaults.shoulderSurface === "concrete" ? { surface: "concrete" } : {}) } } : {}),
         ...(drawing.bike ? { laneTypes: structuredClone(values.laneTypes) } : {}), ends: [] };
       road.ends = [start, end].map(p => ({ joint: newJoint(sheet, p, road.id).id, sign: 1, length: null }));
@@ -6422,6 +6767,8 @@
           Math.min(p.target.side==="R"?p.target.road.lanes-1:0,road.lanes-1),p.target.edgePoint);
         else if (p.target?.edge) attachToEdge(sheet, road, e, p);
         else if (p.target?.crosswalk) alignToCrosswalk(sheet, road, e, p.target);
+        else if (p.target?.tee) teeSidewalk(sheet, road, e, p.target);
+        else if (p.target?.hug) jointOf(sheet, road.ends[e].joint).hug = structuredClone(p.target.hug);
         else if (p.target) joinRoads(sheet, road, e, Math.min(p.target.lane, road.lanes - 1), p.target);
       });
       if (values.opposite) addOpposite(sheet, road, values.opposite, values.median, false);
@@ -6548,7 +6895,7 @@
           jointOrigin:solved.arcFits?.has(node.road.id)||solved.arcLaneMouths?.has(`${node.road.id}:${node.e}:${node.lane}`)
             ? {x:jointOf(node.sheet,node.road.ends[node.e].joint).x,y:jointOf(node.sheet,node.road.ends[node.e].joint).y}:null,
           axis: unit(node.road.ends[node.e].dir ?? (dir && {x:dir.x*node.road.ends[node.e].sign,y:dir.y*node.road.ends[node.e].sign}) ?? travelAt(node.road,node.e,solved)),
-          dir: dir && { ...dir } };
+          dir: dir && { ...dir }, hug: structuredClone(jointOf(node.sheet, node.road.ends[node.e].joint).hug ?? null) };
         // Detaching changes the joints, so it redraws everything.
         if (event.altKey) render();
         else drawSheet({ roads: [was, node.road.id] });
@@ -6582,6 +6929,25 @@
           renderSoon({ joints: [joint.id] });
           return;
         }
+        const tee = isSidewalk(road) && !event.shiftKey && !snapTarget && moving.length === 1 && sidewalkEdgeSnap(sheet, solved, wanted, [road]);
+        const hug = isSidewalk(road) && !event.shiftKey && !snapTarget && !tee && sidewalkHugSnap(sheet, solved, wanted, road.laneWidth);
+        if (isSidewalk(road)) { if (hug) joint.hug = hug.hug; else delete joint.hug; }
+        if (hug) {
+          joint.x = hug.x; joint.y = hug.y;
+          snapTarget = hug;
+          syncCurve(nodeRef(road, e), true);
+          renderSoon({ joints: [joint.id] });
+          return;
+        }
+        if (tee) {
+          const current = lanePoint(sheet, road, e, lane, solved);
+          joint.x += tee.x - current.x;
+          joint.y += tee.y - current.y;
+          snapTarget = tee;
+          syncCurve(nodeRef(road, e), true);
+          renderSoon({ joints: [joint.id] });
+          return;
+        }
         const approach = !event.shiftKey && !snapTarget && !isSidewalk(road) && window.StripeMaker.intersections?.laneAt(sheet, { road: road.id, e, lane }, wanted);
         if (approach) {
           alignLaneEnd(sheet, { road: road.id, e }, lane, approach.point, approach.angle);
@@ -6610,9 +6976,12 @@
           window.StripeMaker.intersections.linkLane(drag.sheet, snapTarget.approach, { road: drag.road.id, e: drag.e }, drag.lane);
         else if (snapTarget?.edge && event.type === "pointerup") feedEdge(drag.sheet, drag.road, drag.e, drag.lane, snapTarget.edgePoint);
         else if (snapTarget?.crosswalk) { if (event.type !== "pointerup") { const joint = jointOf(drag.sheet, drag.road.ends[drag.e].joint); if (drag.dir) joint.dir = { ...drag.dir }; else delete joint.dir; } }
+        else if (snapTarget?.tee) { if (event.type === "pointerup") teeSidewalk(drag.sheet, drag.road, drag.e, snapTarget); }
+        else if (snapTarget?.hug) {}
         else if (snapTarget && event.type === "pointerup") joinRoads(drag.sheet, drag.road, drag.e, drag.lane, snapTarget);
         // Joining roads changes the sheet's structure, so it redraws everything;
         // a plain move redraws the moved roads now and the rest shortly after.
+        if (event.type !== "pointerup") { const joint = jointOf(drag.sheet, drag.road.ends[drag.e].joint); if (joint) { if (drag.hug) joint.hug = drag.hug; else delete joint.hug; } }
         const moved = !snapTarget && { joints: [drag.road.ends[drag.e].joint] };
         drag = null;
         snapTarget = null;
@@ -6625,6 +6994,7 @@
         if (!node) return false;
         selectedRoad = node.road;
         const joint = jointOf(node.sheet, node.road.ends[node.e].joint);
+        delete joint.hug;
         joint.x += dx;
         joint.y += dy;
         syncCurve(nodeRef(node.road, node.e), true);
@@ -6663,6 +7033,7 @@
     }
     function showCurve(node) {
       if(curveAngle(node.road)!=null){selectedRoad=node.road;render();document.getElementById('roadArcAngleValue').focus();return;}
+      if(atSidewalkJunction(node.sheet,node.road,node.e))return;
       openCurves.add(`${node.road.id}:${node.e}`);
       const solved = solve(node.sheet);
       const joint = jointOf(node.sheet, node.road.ends[node.e].joint);
@@ -6740,12 +7111,14 @@
           const point = lanePoint(sheet, road, 1, 0, solve(sheet));
           startDrawing({ start: { x: point.x, y: point.y, target: { road, e: 1, lane: 0 } }, sidewalk: true });
         };
+        // A junction's ends always run straight in: no curve handle there.
+        const junction = atSidewalkJunction(sheet, road, e);
         return [
           { label: curveAngle(road)!=null ? "Use Freeform Curve" : "Make Circular Arc", run: () => {setRoadCurve(road,curveAngle(road)!=null?null:fitCurve(road,'arc'));if(road.arcAngle!=null)document.getElementById('roadArcAngleValue').focus();} },
-          curveAngle(road)==null && { label: curveOpen ? "Hide Curve Handle" : "Curve This End", run: () => (curveOpen ? hideCurve(node) : showCurve(node)) },
-          end.length != null && { label: "Straighten", run: () => straighten(sheet, road, e) },
+          curveAngle(road)==null && !junction && { label: curveOpen ? "Hide Curve Handle" : "Curve This End", run: () => (curveOpen ? hideCurve(node) : showCurve(node)) },
+          end.length != null && (!junction || curveAngle(road)!=null) && { label: "Straighten", run: () => straighten(sheet, road, e) },
           "separator",
-          { label: `Continue ${name} From Here`, run: carryOn },
+          !end.tee && { label: `Continue ${name} From Here`, run: carryOn },
           joined && { label: "Pull End Free", run: () => { detach(sheet, road, e); changed(); } },
           "separator",
           { label: `Delete ${name}`, run: deleteRoad },
@@ -7005,7 +7378,8 @@
       const end = road.ends[e];
       const pair = pairOf(sheet, road);
       const joint = jointOf(sheet, end.joint);
-      if (independent && attachments(sheet, joint).some(item => item.road !== road && item.road !== pair)) {
+      // A tee end crosses its joint's direction, so it always turns on its own.
+      if ((independent || end.tee) && attachments(sheet, joint).some(item => item.road !== road && item.road !== pair)) {
         end.dir = travel;
         if (pair) pair.ends[1 - e].dir = { x: -travel.x, y: -travel.y };
       } else {
@@ -7277,7 +7651,7 @@
           bikeLanes:Array.from({length:road.lanes},(_,lane)=>Boolean(bikeType(road,lane))) };
       });
     }
-    window.StripeMaker.roadEditor = { isSidewalk, drivableAreas(sheet) { if (!sheet?.medians?.some(isPavement)) return []; const solved = solve(sheet); return sheet.medians.filter(m => isPavement(m) && m.points.length > 2).map(m => medianOutline(sheet, solved, m.points)); }, selectedItem:()=>active() ? selectedMedian!=null?{kind:"medians",id:selectedMedian}:selectedRoad?{kind:"roads",id:selectedRoad.id}:null : null, splitLaneGroups, splitOppositeRoads, movementCrossings: sheet => structuredClone(movementCrossings(sheet)), diagnostics: () => structuredClone({selectedRoad,selectedLane,selectedGore,selectedMedian,defaults,openCurves:[...openCurves],medianPoints}), render, renderSigns, renderMarkings, renderLater: (change = {}) => renderSoon(change),
+    window.StripeMaker.roadEditor = { solve: sheet => solve(sheet), isSidewalk, hugDiagnostics: sheet => { const solved = solve(sheet); return { edges: hugTargets(sheet, solved).list.map(edge => ({ on: structuredClone(edge.on), points: edge.map(p => ({ x: p.x, y: p.y })) })), shapes: sheet.roads.filter(isSidewalk).map(road => ({ id: road.id, hugging: hugging(sheet, road), line: shapeOf(sheet, road, solved).line.map(p => ({ x: p.x, y: p.y })) })) }; }, drivableAreas(sheet) { if (!sheet?.medians?.some(isPavement)) return []; const solved = solve(sheet); return sheet.medians.filter(m => isPavement(m) && m.points.length > 2).map(m => medianOutline(sheet, solved, m.points)); }, selectedItem:()=>active() ? selectedMedian!=null?{kind:"medians",id:selectedMedian}:selectedRoad?{kind:"roads",id:selectedRoad.id}:null : null, splitLaneGroups, splitOppositeRoads, movementCrossings: sheet => structuredClone(movementCrossings(sheet)), diagnostics: () => structuredClone({selectedRoad,selectedLane,selectedGore,selectedMedian,defaults,openCurves:[...openCurves],medianPoints}), render, renderSigns, renderMarkings, renderLater: (change = {}) => renderSoon(change),
       roadAt: (sheet, point) => roadAt(sheet, point), medianAt: (sheet, point) => medianAt(sheet, point),
       // Directed vehicle lanes and their actual lane-to-lane continuations.
       // Geometric matches at a shared joint include implicit parallel lanes;
@@ -7297,7 +7671,7 @@
         const prohibitedRanges = (road, k) => {
           let pieces = [];
           for (const line of sheet.lines ?? []) {
-            if (line.on?.road !== road.id || line.on.k !== k) continue;
+            if (line.on?.road !== road.id || line.on.k !== k || line.on.buffer) continue;
             const a = Math.min(line.from, line.to), b = Math.max(line.from, line.to);
             pieces = pieces.flatMap(p => p.b <= a || p.a >= b ? [p] : [...(p.a < a ? [{ ...p, b: a }] : []), ...(p.b > b ? [{ ...p, a: b }] : [])]);
             pieces.push({ a, b, prohibited: PROHIBITED_LINES.has(line.style) });
@@ -7396,6 +7770,7 @@
       crossingCount: (sheet, roads) => crossings(sheet, roads).list.length,
       // Opens a road or median in the Elements panel, selected (right-click Edit).
       focusRoad: road => { window.StripeMaker.showEditor("elementsEditor"); selectRoad(road); },
+      shapeOf: (sheet, road) => shapeOf(sheet, road, solve(sheet)),
       focusMedian: id => { window.StripeMaker.showEditor("elementsEditor"); selectMedian(id); },
       // A road's pavement outline (sheet pixels), for selection.
       outline: (sheet, road) => {

@@ -6,7 +6,7 @@
     const sources = [...document.querySelectorAll([
       '#elementsHint', '#lineStatus', '#markingStatus', '#signStatus', '#assemblyStatus',
       '#intersectionStatus', '#intersectionSheetMessage', '#simulatorStatus',
-      '#matchLineStatus', '#levelsStatus', '#selectStatus', '#scaleEditor .scaleHint',
+      '#matchLineStatus', '#levelsStatus', '#selectStatus', '#measureStatus', '#scaleEditor .scaleHint',
     ].join(','))];
     const hint = document.createElement('div');
     hint.id = 'actionInstruction';hint.hidden = true;hint.setAttribute('aria-hidden', 'true');

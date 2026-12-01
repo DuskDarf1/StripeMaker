@@ -24,7 +24,7 @@
     parent?.append(e);
     return e;
   };
-  const keyOf = on => on.road != null ? `r:${on.road}:${on.k}` : on.pavement != null ? `pv:${on.pavement}` : on.median != null
+  const keyOf = on => on.road != null ? `r:${on.road}:${on.k}${on.buffer ? ':b' : ''}` : on.pavement != null ? `pv:${on.pavement}` : on.edge != null ? `ie:${on.intersection}:${on.edge}` : on.median != null
     ? `im:${on.intersection}:${on.median}` : on.roundabout
     ? `m:${on.intersection}:roundabout:${on.approach}:${on.incoming ? "in" : "out"}:${on.k}`
     : `m:${on.intersection}:${on.movement}:${on.side}`;
@@ -187,14 +187,27 @@
   // Each line target's default line, as last drawn (null: none), so the
   // editor can select and edit it like a drawn line. Editing it adds a line
   // with `replacesDefault`, which hides the default along the whole target.
-  const defaultLines = new WeakMap();
-  function noteDefault(sheet, key, base) {
+  // A default may come in parts ([{ from, to, line }], fractions of the
+  // target): a bike lane line with its conflict stretches dotted. Each part
+  // is selected on its own; the first edit turns every part into a line.
+  const defaultLines = new WeakMap(), defaultParts = new WeakMap();
+  function noteDefault(sheet, key, base, parts = null) {
     if (!key) return;
-    let map = defaultLines.get(sheet);
+    let map = defaultLines.get(sheet), split = defaultParts.get(sheet);
     if (!map) defaultLines.set(sheet, map = new Map());
+    if (!split) defaultParts.set(sheet, split = new Map());
     map.set(key, base ? { ...base } : null);
+    if (parts?.length) split.set(key, parts.map(p => ({ ...p, line: { ...p.line } }))); else split.delete(key);
   }
   const defaultOf = (sheet, key) => defaultLines.get(sheet)?.get(key) ?? null;
+  const partsOf = (sheet, key) => defaultParts.get(sheet)?.get(key) ?? null;
+  const hasDefault = (sheet, key) => Boolean(defaultOf(sheet, key) || partsOf(sheet, key));
+  // The default part nearest a fraction along the target.
+  function partAt(sheet, key, f) {
+    let best = 0, gap = Infinity;
+    (partsOf(sheet, key) ?? []).forEach((p, i) => { const d = f < p.from ? p.from - f : f > p.to ? f - p.to : 0; if (d < gap) { gap = d; best = i; } });
+    return best;
+  }
   // A two-way centerline's default is both sides' yellow left edges, so a
   // line replacing it replaces those too.
   const replaced = (sheet, key) => {
@@ -204,6 +217,19 @@
     const road = key.match(/^r:(\d+):0$/)?.[1], center = road != null && registry?.sheet === sheet ? registry.centers?.get(+road) : null;
     return lines.some(l => { const k = keyOf(l.on ?? {}); return k === key || (center && k === center.key); });
   };
+  // Fractions of a target that its user lines cover (all of it once its
+  // default is replaced), for defaults drawn outside drawTarget.
+  function covered(sheet, key) {
+    if (replaced(sheet, key)) return [[0, 1]];
+    const road = key?.match(/^r:(\d+):0$/)?.[1], center = road != null && registry?.sheet === sheet ? registry.centers?.get(+road) : null;
+    const out = [];
+    for (const line of sheet.lines ?? []) {
+      const k = keyOf(line.on ?? {});
+      if (k === key) out.push([line.from, line.to]);
+      else if (center && k === center.key) out.push(center.reversed ? [1 - line.to, 1 - line.from] : [line.from, line.to]);
+    }
+    return out;
+  }
   function pieces(sheet, key, length, base, hide = [], swaps = []) {
     let out = replaced(sheet, key) ? [] : [{ a: 0, b: length, line: base }];
     const cut = (a, b, line) => {
@@ -396,7 +422,7 @@
     for (const { line, samples } of captured) {
       const made = [];
       for (const t of pieces) {
-        if (t.on.k !== line.on.k) continue;
+        if (t.on.k !== line.on.k || !t.on.buffer !== !line.on.buffer) continue;
         const on = samples.map(p => project(t, p)).filter(p => p.distance < tolerance).map(p => p.s);
         if (on.length < 2) continue;
         made.push({ ...line, id: made.length ? crypto.randomUUID() : line.id, on: t.on,
@@ -407,7 +433,7 @@
       sheet.lines.splice(i, 1, ...made);
     }
   }
-  app.longitudinal = { begin, drawTarget, drawMovementLines, capture, rehome, phase: key => phase(key), keyOf, noteDefault, defaultOf, replaced };
+  app.longitudinal = { begin, drawTarget, drawMovementLines, capture, rehome, phase: key => phase(key), keyOf, noteDefault, defaultOf, partsOf, replaced, covered };
 
   document.addEventListener('DOMContentLoaded', () => {
     const sheets = app.sheets;
@@ -420,16 +446,20 @@
     const draft = { style: 'skip', color: 'white', width: 8, side: 'left', contrast: false };
     // `selectedDefault` is a target key whose default line is selected: it
     // behaves as a drawn line until its first edit turns it into one.
-    let selected = null, selectedDefault = null, selectedSheet = null, hover = null, drag = null;
-    app.longitudinal.diagnostics = () => structuredClone({selected,selectedDefault,draft});
+    // `selectedPart` picks the part of a default that comes in parts.
+    let selected = null, selectedDefault = null, selectedPart = 0, selectedSheet = null, hover = null, drag = null;
+    app.longitudinal.diagnostics = () => structuredClone({selected,selectedDefault,selectedPart,draft});
 
     const active = () => !panel.hidden && app.markings?.tab() === 'longitudinal';
     const current = () => sheets.selected?.lines?.find(l => l.id === selected) ?? null;
     // The selected default as a line record (full length of its target).
     const virtual = () => {
-      const sheet = sheets.selected, base = selectedDefault && sheet && defaultOf(sheet, selectedDefault), target = base && registry?.targets.get(selectedDefault);
-      if (!base || !target || replaced(sheet, selectedDefault)) return null;
-      return { ...base, on: target.on, from: 0, to: 1, isDefault: true };
+      const sheet = sheets.selected, target = selectedDefault && sheet && registry?.targets.get(selectedDefault);
+      if (!target || replaced(sheet, selectedDefault)) return null;
+      const parts = partsOf(sheet, selectedDefault);
+      if (parts) { const part = parts[Math.min(selectedPart, parts.length - 1)]; return { ...part.line, on: target.on, from: part.from, to: part.to, isDefault: true }; }
+      const base = defaultOf(sheet, selectedDefault);
+      return base ? { ...base, on: target.on, from: 0, to: 1, isDefault: true } : null;
     };
     const chosen = () => current() ?? virtual();
     const model = () => chosen() ?? draft;
@@ -439,12 +469,16 @@
       if (line) return line;
       const base = virtual();
       if (!base) return null;
-      const { isDefault, ...made } = base;
-      const sheet = sheets.selected;
+      const { isDefault, ...chosenPart } = base;
+      const sheet = sheets.selected, parts = partsOf(sheet, selectedDefault);
+      // A default in parts becomes one line per part, so the rest stay put.
+      const made = (parts ? parts.map(p => ({ ...p.line, on: base.on, from: p.from, to: p.to })) : [chosenPart])
+        .map(l => ({ id: crypto.randomUUID(), ...l, replacesDefault: true }));
       sheet.lines ??= [];
-      sheet.lines.push({ id: crypto.randomUUID(), ...made, replacesDefault: true });
-      selected = sheet.lines.at(-1).id; selectedDefault = null; selectedSheet = sheet;
-      return sheet.lines.at(-1);
+      sheet.lines.push(...made);
+      const owned = made[parts ? Math.min(selectedPart, made.length - 1) : 0];
+      selected = owned.id; selectedDefault = null; selectedSheet = sheet;
+      return owned;
     }
     const tell = text => { get('lineStatus').textContent = text; };
     // Overlay: the line under the pointer, the stretch being dragged, and the
@@ -525,21 +559,20 @@
       app.history.record();
       if (message) tell(message);
     }
-    function select(id, key = null) { selected = id; selectedDefault = id ? null : key; selectedSheet = sheets.selected; updatePanel(); refreshOverlay(); app.selection?.editorChanged(); }
+    function select(id, key = null, part = 0) { selected = id; selectedDefault = id ? null : key; selectedPart = part; selectedSheet = sheets.selected; updatePanel(); refreshOverlay(); app.selection?.editorChanged(); }
     // Delete removes the line. A default, or the last line standing in for
     // it, becomes a No line erasure (selectable, and restorable) so the
     // default does not come back on its own.
     function remove() {
       const sheet = sheets.selected, line = chosen();
       if (!line) return;
-      const key = keyOf(line.on);
-      const standIn = line.isDefault || (line.replacesDefault && line.style !== 'none' &&
-        !sheet.lines.some(l => l !== line && l.replacesDefault && keyOf(l.on) === key));
+      const key = keyOf(line.on), owned = own();
+      const standIn = owned.replacesDefault && owned.style !== 'none' &&
+        !sheet.lines.some(l => l !== owned && l.replacesDefault && keyOf(l.on) === key);
       if (standIn) {
-        const owned = own();
         for (const field of ['color', 'width', 'side', 'contrast', 'custom']) delete owned[field];
         Object.assign(owned, { style: 'none', from: 0, to: 1 });
-      } else sheet.lines = sheet.lines.filter(l => l.id !== selected);
+      } else sheet.lines = sheet.lines.filter(l => l !== owned);
       selected = null; selectedDefault = null;
       changed('Line removed.');
     }
@@ -549,13 +582,13 @@
       if (!line?.replacesDefault) return;
       const key = keyOf(line.on);
       sheet.lines = sheet.lines.filter(l => !(l.replacesDefault && keyOf(l.on) === key));
-      selected = null; selectedDefault = defaultOf(sheet, key) ? key : null;
+      selected = null; selectedDefault = hasDefault(sheet, key) ? key : null; selectedPart = partAt(sheet, key, (line.from + line.to) / 2);
       changed('Default line restored.');
       refreshOverlay();
     }
     const newLine = (target, a, b, style = draft) => ({
       id: crypto.randomUUID(), ...(style.style === 'custom' ? { custom: structuredClone(style.custom) } : {}), style: style.style, color: style.color, ...(S.find(style.style)?.widths ? { width: style.width } : {}),
-      ...(S.find(style.style)?.sided ? { side: style.side } : {}), ...(style.contrast && S.contrastable(style) && !target.edge ? { contrast: true } : {}),
+      ...(S.find(style.style)?.sided ? { side: style.side } : {}), ...(style.contrast && S.contrastable(style) && !target.edge ? { contrast: style.contrast === 'alternative' ? 'alternative' : true } : {}),
       on: target.on, from: Math.max(0, Math.min(a, b) / target.length), to: Math.min(1, Math.max(a, b) / target.length),
     });
     // The stretch being dragged: on the line where the drag started, or with
@@ -571,7 +604,7 @@
         }
         return [{ target, a: Math.min(s, end), b: Math.max(s, end) }];
       }
-      const road = target.on.road, other = nearest(point, t => t.on?.road === road && t.on.k !== 'C');
+      const road = target.on.road, other = nearest(point, t => t.on?.road === road && t.on.k !== 'C' && !t.on.buffer);
       const k0 = target.on.k === 'C' ? 0 : target.on.k, k1 = other ? other.target.on.k : k0;
       const p0 = pointAt(target, s), p1 = pointAt(target, end);
       const out = [];
@@ -621,7 +654,7 @@
         // only a target with no line at all takes the marking along its length.
         const hit = hitLine(d.found);
         if (hit) { select(hit.id); return; }
-        if (defaultOf(sheet, d.target.key) && !replaced(sheet, d.target.key)) { select(null, d.target.key); return; }
+        if (hasDefault(sheet, d.target.key) && !replaced(sheet, d.target.key)) { select(null, d.target.key, partAt(sheet, d.target.key, d.found.s / d.target.length)); return; }
         d.preview = [{ target: d.target, a: 0, b: d.target.length }];
       } else d.preview = stretches(pointOf(event), event.shiftKey, d);
       if (d.style.style === 'custom' && !d.style.custom?.image) { tell('Upload an image first.'); refreshOverlay(); return; }
@@ -645,8 +678,8 @@
       const handle = event.target.closest('button[data-end]');
       if (!handle || event.button !== 0 || !chosen()) return;
       event.preventDefault(); event.stopPropagation();
-      const fresh = !current(), line = own();
-      drag = { pointer: event.pointerId, handle, end: handle.dataset.end, before: structuredClone(line), fresh, moved: false };
+      const fresh = !current(), count = sheets.selected.lines?.length ?? 0, line = own();
+      drag = { pointer: event.pointerId, handle, end: handle.dataset.end, before: structuredClone(line), fresh, made: fresh ? sheets.selected.lines.slice(count) : [], moved: false };
       handle.setPointerCapture(event.pointerId);
       handle.focus({ preventScroll: true });
     });
@@ -673,7 +706,7 @@
       // An untouched (or canceled) default goes back to being the default.
       if (d.fresh && (cancel || !d.moved)) {
         const sheet = sheets.selected, line = current();
-        sheet.lines = sheet.lines.filter(l => l !== line);
+        sheet.lines = sheet.lines.filter(l => l !== line && !d.made.includes(l));
         selectedDefault = keyOf(line.on); selected = null;
         if (d.moved) { app.roadEditor.render(); updatePanel(); }
         refreshOverlay();
@@ -710,7 +743,8 @@
     get('lineColor').addEventListener('change', event => edit(l => { l.color = event.target.value; }));
     get('lineWidth').addEventListener('change', event => edit(l => { l.width = +event.target.value; }));
     get('lineSide').addEventListener('change', event => edit(l => { l.side = event.target.value; }));
-    get('lineContrast').addEventListener('change', event => edit(l => { if (event.target.checked) l.contrast = true; else delete l.contrast; }));
+    get('lineContrast').addEventListener('change', event => edit(l => { if (event.target.checked) l.contrast = get('lineContrastAlt').checked ? 'alternative' : true; else delete l.contrast; }));
+    get('lineContrastAlt').addEventListener('change', event => edit(l => { if (l.contrast) l.contrast = event.target.checked ? 'alternative' : true; }));
     get('deleteLine').addEventListener('click', remove);
     get('restoreLine').addEventListener('click', restore);
     get('chooseLine').addEventListener('click', () => app.markings.openPicker());
@@ -723,7 +757,7 @@
       root.setAttribute('viewBox', `${-half} 0 ${half * 2} 60`);
       svg('rect', { x: -half, y: 0, width: half * 2, height: 60, fill: '#55575a' }, root);
       // Feet: a 60 ft stretch, inches converted for the stripes.
-      for (const stripe of S.stripes({ ...line, contrast: line.contrast && S.contrastable(line) })) {
+      for (const stripe of S.stripes({ ...line, contrast: S.contrastable(line) ? line.contrast : false })) {
         const attrs = { d: `M${stripe.offset / 12 * 4} 60L${stripe.offset / 12 * 4} 0`, stroke: stripe.color, 'stroke-width': Math.max(0.5, stripe.width / 12 * 4), fill: 'none' };
         const dash = S.dashAttributes(stripe.dash, 0, 1);
         if (dash) Object.assign(attrs, { 'stroke-dasharray': dash.array, 'stroke-dashoffset': dash.offset });
@@ -807,7 +841,9 @@
       const can = S.contrastable({ ...line, color });
       get('lineContrast').disabled = !can;
       get('lineContrast').checked = can && Boolean(line.contrast);
-      get('lineContrastHint').textContent = !can ? 'Choose a white line to enable high contrast.' : '';
+      get('lineContrastAltRow').hidden = get('lineContrastAltHint').hidden = !(can && line.contrast);
+      get('lineContrastAlt').checked = line.contrast === 'alternative';
+      get('lineContrastHint').textContent = !can ? 'Choose a white or yellow line to enable high contrast.' : '';
       if (!sheet) tell('Upload a sheet first.');
       else if (!sheet.inchesPerPixel) tell('Set the sheet’s scale (Sheets › Set Scale) to add markings.');
       else if (!get('lineStatus').textContent || /^(Upload|Set the)/.test(get('lineStatus').textContent)) tell(HINT);
@@ -845,7 +881,20 @@
       const found = nearest(point);
       return found && { on: found.target.on, s: found.s, length: found.target.length };
     }
-    Object.assign(app.longitudinal, { selectedItem:()=>active()&&current()?{kind:"lines",id:selected}:null, refreshOverlay, source, pathOf, lineAt, focus, targetAt });
+    // For measuring: the nearest point on any line target within `radius`.
+    function nearestPoint(point, radius) {
+      const sheet = sheets.selected;
+      if (!registry || registry.sheet !== sheet) return null;
+      let best = null;
+      for (const target of registry.targets.values()) {
+        const p = project(target, point);
+        if (p && p.distance <= radius && (!best || p.distance < best.distance)) best = { target, ...p };
+      }
+      if (!best) return null;
+      const at = pointAt(best.target, best.s);
+      return { x: at.x, y: at.y };
+    }
+    Object.assign(app.longitudinal, { nearestPoint, selectedItem:()=>active()&&current()?{kind:"lines",id:selected}:null, refreshOverlay, source, pathOf, lineAt, focus, targetAt });
     updatePanel();
   });
 })();

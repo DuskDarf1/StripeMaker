@@ -27,14 +27,15 @@
 <p>Everything you draw is true to size: a lane drawn on a sheet is exactly as wide as that lane would be on the ground. That’s why each sheet needs a scale before you can draw on it. Photos saved as GeoTIFF files already have one; for other images, you <a href="#set-scale">set the scale</a> yourself.</p>
 <p>The toolbar at the bottom of the window holds every tool:</p>
 <ul>
-<li><em>Sheets {icon:layers}:</em> Add, organize, and scale sheets, and manage projects.</li>
+<li><em>Projects {icon:folder}:</em> Create, open, switch, and export projects.</li>
+<li><em>Sheets {icon:layers}:</em> Add, organize, and scale the current project’s sheets.</li>
 <li><em>Elements {icon:road}:</em> Draw roads, medians, bike lanes, and sidewalks.</li>
 <li><em>Markings {icon:edit_road}:</em> Add arrows, words, crosswalks, and lines.</li>
 <li><em>Intersections {icon:add_road}:</em> Add intersections and roundabouts.</li>
 <li><em>Signs {icon:signpost}:</em> Call out signs and add text labels.</li>
 <li><em>Simulator {icon:directions_car}:</em> Watch traffic drive your design.</li>
 <li><em>Levels {icon:flyover}:</em> Build bridges and overpasses.</li>
-<li><em>Select {icon:arrow_selector_tool}, Download {icon:download}, and Settings {icon:settings}:</em> Edit several things at once, save your plan, and customize StripeMaker.</li>
+<li><em>Select {icon:arrow_selector_tool}, Measure {icon:straighten}, Download {icon:download}, and Settings {icon:settings}:</em> Edit several things at once, measure distances, save your plan, and customize StripeMaker.</li>
 </ul>
 <p>StripeMaker saves your work in this browser automatically as you go.</p>`, ['get-started']),
 
@@ -59,6 +60,7 @@
 <li>Click Sheets {icon:layers} in the toolbar.</li>
 <li>Click Upload Sheet, then choose one or more GeoTIFF (.tif), JPEG, or PNG files.</li>
 </ol>
+<p class="tip"><strong>Tip:</strong> You can also drag image files from your desktop onto the drawing area.</p>
 <p>GeoTIFF files carry their own scale, so you can start drawing right away. JPEG and PNG files need a scale first. See <a href="#set-scale">Set a sheet’s scale</a>.</p>
 <hr>
 <h2>Start with a blank sheet</h2>
@@ -80,32 +82,37 @@
 <p>To leave without changing the scale, click Cancel or press Escape. You can set the scale again at any time; it replaces the scale from a GeoTIFF file.</p>`, ['add-sheets']),
 
       T('organize-sheets', 'Organize sheets', `
-<p>The Sheets list shows every sheet in the current project. Click a sheet to work on it.</p>
+<p>The Sheets list shows every sheet in the current project; the project’s name appears at the top. Click a sheet to work on it.</p>
 <p>Click Sheets {icon:layers} in the toolbar, then do any of the following:</p>
 <ul>
 <li><em>Rename a sheet:</em> Select the sheet, then type a new name in the Name field. The new name also appears at the top of downloads.</li>
 <li><em>Reorder sheets:</em> Drag a sheet up or down in the list. On a touch screen, touch and hold a sheet, then drag it.</li>
-<li><em>Remove a sheet:</em> Select the sheet, then click Remove. Everything drawn on it is removed too, so <a href="#projects">export a copy</a> first if you might want it later.</li>
+<li><em>Remove a sheet:</em> Select the sheet, click Remove Sheet, then click OK. Everything drawn on it is removed too and can’t be undone, so <a href="#projects">export a copy</a> first if you might want it later.</li>
 </ul>`, ['projects', 'navigate']),
 
       T('projects', 'Work with projects', `
-<p>A project holds a set of sheets. You can keep several projects open and switch between them; each one has its own sheets, views, and undo history.</p>
-<p>Click Sheets {icon:layers} in the toolbar, then do any of the following:</p>
+<p>A project holds a set of sheets. You can keep several projects open and switch between them; each one has its own sheets, views, and undo history. Projects are saved in this browser automatically.</p>
+<p>Click Projects {icon:folder} in the toolbar, then do any of the following:</p>
 <ul>
-<li><em>Create a project:</em> Click New Project, then enter a name in the “Project name” field.</li>
-<li><em>Switch projects:</em> Choose a project from the Project menu.</li>
-<li><em>Close a project:</em> Click Close Project. The project stays in this browser; to bring it back, choose it from the Reopen menu.</li>
-<li><em>Open a project file:</em> Click Open Project JSON, then choose one or more project files. Each file opens as its own project.</li>
-<li><em>Add another project’s sheets to this one:</em> Click Import Project JSON, then choose a file. To use the app settings saved in the file too, select “Use imported app settings” first.</li>
+<li><em>Create a project:</em> Click New Project, then type a name in the Name field.</li>
+<li><em>Switch projects:</em> Click a project in the list. The current project is highlighted, and each project shows how many sheets it has.</li>
+<li><em>Rename the current project:</em> Type a new name in the Name field, then press Return.</li>
+<li><em>Copy a project:</em> Click Duplicate. The copy opens as a new project with all of the current project’s sheets.</li>
+<li><em>Open a project file:</em> Click Open JSON, then choose one or more project files. Each file opens as its own project. You can also drag project files onto the drawing area.</li>
+<li><em>Add another project’s sheets to this one:</em> Click Add Sheets from JSON, then choose a file.</li>
+<li><em>Use the app settings saved in a file:</em> Select “Use app settings from files” before you open or add it.</li>
+</ul>
+<hr>
+<h2>Close or delete a project</h2>
+<ul>
+<li><em>Close a project:</em> Switch to it, then click Close Project. It moves to Closed projects; click it there to reopen it. One project always stays open.</li>
+<li><em>Delete a project:</em> Close it, then click the trash button {icon:delete} beside it under Closed projects, then click OK. Deleting removes the project and its sheets from this browser and can’t be undone.</li>
 </ul>
 <hr>
 <h2>Save a copy of a project</h2>
-<ol>
-<li>Click Download {icon:download} in the toolbar.</li>
-<li>Choose whether to include all sheets in the project or only the selected sheet.</li>
-<li>Click Export Project JSON.</li>
-</ol>
-<p>The file includes your original images, roads, markings, and settings, so anyone with StripeMaker can open it and keep editing.</p>`, ['download']),
+<p>Click Projects {icon:folder}, then click Export JSON to save the whole project as a file.</p>
+<p>To export only the selected sheet, click Download {icon:download}, choose Selected sheet, then click Export Project JSON.</p>
+<p>The file includes your original images, roads, markings, and settings, so anyone with StripeMaker can open it and keep editing. Export a copy to move a project to another browser or computer.</p>`, ['add-sheets', 'download']),
 
       T('navigate', 'Zoom and move around a sheet', `
 <p>Do any of the following:</p>
@@ -136,11 +143,14 @@
 <p>Click a road to select it, then do any of the following:</p>
 <ul>
 <li><em>Change the number of lanes or their width:</em> Change Lanes or “Lane width (ft)” in the Elements panel.</li>
+<li><em>Connect roads of different lane widths:</em> Draw a road joined to both. It tapers evenly from one width to the other along its whole length.</li>
 <li><em>Delete the road:</em> Click Delete, or press Delete on your keyboard.</li>
 <li><em>Open the road’s settings from anywhere:</em> Double-click the road.</li>
 </ul>`, ['two-way', 'join-roads', 'curves']),
 
       T('two-way', 'Make two-way roads', `
+<h2>Make a road concrete</h2>
+<p>Select a road, then choose Concrete from the Pavement menu. On a two-way road, both sides change. With no road selected, the choice applies to the next road you draw. The road stays on the ground.</p>
 <h2>Add shoulders</h2>
 <p>Select a road, then enter widths in “Left shoulder (ft)” and “Right shoulder (ft).” Choose Asphalt or Concrete in “Shoulder surface.” On a two-way road, the two fields are its two outer edges. Medians and crosswalks snap to the shoulder’s edge.</p>
 <p>A two-way road is two one-way roads side by side, edited as one. The line between them is a double yellow line, or a median.</p>
@@ -290,7 +300,8 @@
 <p>Choose “Standalone bike lane” or “Standalone two-way bike track” from the Add menu, click {icon:add}, then click along its route. Double-click to finish.</p>
 <hr>
 <h2>Bike lanes that follow your design</h2>
-<p>As you edit, StripeMaker keeps bike lanes connected. When a turn lane starts outside a bike lane, the bike lane moves over so it runs between the through lanes and the turn lane, and its lines turn dotted where cars cross.</p>`, ['bike-conflicts', 'colored-pavement']),
+<p>As you edit, StripeMaker keeps bike lanes connected. When a turn lane starts outside a bike lane, the bike lane moves over so it runs between the through lanes and the turn lane, and its lines turn dotted where cars cross.</p>
+<p>A road joined to a bike lane usually carries the bike lane on. To keep a road as an ordinary road there, select it and select “No bike lanes” in the Elements panel. Its lanes stay travel lanes, and a bike lane that ends where it joins just ends. Bike lanes you added to that road yourself stay.</p>`, ['bike-conflicts', 'colored-pavement']),
 
       T('bike-conflicts', 'Mark where traffic crosses a bike lane', `
 <p>When you select a road with a bike lane, Bike lane conflicts appears near the top of the Elements panel.</p>
@@ -304,7 +315,8 @@
 <ul>
 <li><em>Add a turn lane outside the bike lane:</em> Click Add Outside Turn Lane, or Shift-click the + beside the bike lane.</li>
 <li><em>Paint the crossing green:</em> Use the green bike lane across a conflict in Markings. See <a href="#colored-pavement">Paint colored pavement</a>.</li>
-</ul>`, ['bike-lanes', 'colored-pavement']),
+<li><em>Change or remove the dotted lines:</em> In Markings, click Longitudinal, then click the dotted stretch. See <a href="#lines">Change lane lines and edge lines</a>.</li>
+</ul>`, ['bike-lanes', 'colored-pavement', 'lines']),
 
       T('sidewalks', 'Draw sidewalks and shared use paths', `
 <p>Sidewalks and shared use paths are drawn and edited just like roads, but they stand on their own: they have no lanes or lines, and traffic doesn’t use them. Sidewalks are concrete; shared use paths are asphalt.</p>
@@ -316,8 +328,10 @@
 </ol>
 <p>Do any of the following:</p>
 <ul>
+<li><em>Run along the edge of a road or median:</em> Click near the edge of the pavement (or a median) for both of a section’s nodes. The sidewalk sits right against the edge and follows its curves, and it moves with the road. Drag a node away from the edge to free it.</li>
 <li><em>Meet a crosswalk:</em> Click (or drag a sidewalk’s node) on either end of a crosswalk. The sidewalk starts at the curb in line with the crosswalk, carrying straight on from it away from the street.</li>
 <li><em>Join two sidewalks:</em> Click another sidewalk’s node while drawing, or drag a node onto it. Any end can join any other end.</li>
+<li><em>Branch off a sidewalk:</em> Click the side of another sidewalk while drawing, or drag a free end onto it. The two meet in a T with one node at the junction: drag it to move the whole junction. Each sidewalk runs straight into a junction, so there’s no curve handle there. To separate a sidewalk, click it, right-click the junction’s node, then choose Pull End Free.</li>
 <li><em>Change a sidewalk:</em> Click it, then change its type or width. Drag its nodes to move it, double-click a node to curve that end, or right-click a node for more actions.</li>
 <li><em>Split a sidewalk:</em> With Elements open, double-click it where you want to split it.</li>
 </ul>
@@ -333,18 +347,21 @@
 <li>Move the pointer over a lane to preview the marking, then click to place it.
 <p>To place the marking in every lane going that way, hold down Shift as you click, or select “Extend across all lanes.”</p></li>
 </ol>
+<p>You can also place a marking inside an intersection: move the pointer over a movement’s path, then click. The marking follows that movement, and it’s removed if you delete the movement.</p>
 <hr>
 <h2>Change a marking</h2>
 <p>Click a marking to select it, then do any of the following:</p>
 <ul>
 <li><em>Move it:</em> Drag its round handle, or press the arrow keys. Up Arrow and Down Arrow move it along the lane; Left Arrow and Right Arrow move it to the next lane. Hold down Shift to move it farther.</li>
-<li><em>Repeat it down the lane:</em> Drag its square handle upstream, then set the spacing.</li>
-<li><em>Add a black border:</em> Select “High contrast.”</li>
+<li><em>Repeat it down the lane:</em> Drag its square handle upstream, then set the spacing. The repeats carry on past a node into the road that feeds the lane, and through an intersection along the movement into the lane (none are placed inside the intersection).</li>
+<li><em>Add a black border:</em> Select “High contrast.” Choose Border or Block, and set “Contrast width” to make the black wider or narrower.</li>
+<li><em>Use black on both sides of the white:</em> Select “High contrast,” then select “Alternative contrast.” It looks the same at any speed, with square corners.</li>
 <li><em>Mark a roundabout approach:</em> For a through, left, or combined arrow, select “Fish-hook arrow” to use the roundabout fish-hook arrow, and “Roundabout dot” to add the oval for the central island.</li>
 <li><em>Spell out a message:</em> Choose Word marking, then type. Press Return to start a new line.</li>
 <li><em>Change a route shield’s number:</em> Enter it in the panel.</li>
 <li><em>Delete it:</em> Click Delete, or press Delete on your keyboard.</li>
 </ul>
+<p class="note"><strong>Note:</strong> On a lane narrower than 12 feet, words and arrows shrink to fit, keeping their shape. On wider lanes they stay full size.</p>
 <hr>
 <h2>Use your own artwork</h2>
 <p>Click Choose Marking, then click + Custom Marking at the end of the list and choose an image.</p>
@@ -368,18 +385,26 @@
 <ul>
 <li><em>Move an end:</em> Drag it.</li>
 <li><em>Change the width:</em> Drag the Width slider.</li>
-<li><em>Use bars instead of two lines:</em> Select “Enhanced crosswalk.” To set the bars at an angle, select “Force bars,” then set the angle.</li>
+<li><em>Use bars instead of two lines:</em> Select “Enhanced crosswalk.” The bars follow the lanes they cross, carrying the approach’s lanes a little way into an intersection. Deeper inside an intersection they follow the movements of the leg the crosswalk crosses, so draw those movements first. To set the bars at an angle instead, select “Force bars,” then set the angle.</li>
 <li><em>Add a decorative surface:</em> Select “Aesthetic treatment,” then choose a pattern and color.</li>
 </ul>`, ['lateral']),
 
       T('colored-pavement', 'Paint colored pavement', `
-<p>You can paint a lane green for bikes or red for buses, even across several joined roads.</p>
+<p>You can paint a lane green for bikes or red for buses, even across several joined roads and through intersections.</p>
 <ol>
 <li>Click Markings {icon:edit_road} in the toolbar, click Lateral, then click Choose Marking.</li>
 <li>Choose a green bike lane or red bus lane from the Colored pavement category.</li>
-<li>Click where the colored pavement starts on a lane, then click where it ends.</li>
+<li>Drag along a lane from where the colored pavement starts to where it ends.</li>
 </ol>
-<p>To change its color or pattern later, right-click the colored pavement.</p>`, ['bike-conflicts']),
+<p>Do any of the following:</p>
+<ul>
+<li><em>Continue through an intersection:</em> Drag on into the road beyond it. The color follows the intersection's movement from your lane into that road.</li>
+<li><em>Paint inside an intersection:</em> Drag along an approach lane or a movement's path.</li>
+<li><em>Paint every lane:</em> Hold down Shift while you drag.</li>
+<li><em>Move its ends:</em> Click the colored pavement, then drag either end handle. Or click an end handle and press the arrow keys (Shift for 10 ft).</li>
+<li><em>Change its color or pattern:</em> Click it, then choose another colored pavement in Choose Marking. Or right-click it.</li>
+<li><em>Remove it:</em> Click it, then press Delete.</li>
+</ul>`, ['bike-conflicts']),
 
       T('lines', 'Change lane lines and edge lines', `
 <p>Every lane line, edge line, and centerline can be changed, removed, or brought back.</p>
@@ -395,8 +420,11 @@
 <li><em>Shorten a line:</em> Select it, then drag its end nodes. Or select an end and press the arrow keys.</li>
 <li><em>Remove a line:</em> Select it, then press Delete, or choose No line.</li>
 <li><em>Bring back the original line:</em> Select where the line used to be, then click Restore Default.</li>
+<li><em>Add black contrast:</em> Select “High contrast” on a white or yellow line. Select “Alternative contrast” to run the black along both sides of every dash instead of after it.</li>
 <li><em>Use your own pattern:</em> Choose Custom marking, click Upload Image, then set its width, length, and how often it repeats.</li>
-</ul>`, ['lateral']),
+</ul>
+<p>The edge lines of an intersection work the same way: click a curb line, a centerline in an approach, or the line around a median.</p>
+<p>Note: Where a bike lane's lines turn dotted because traffic crosses it, click the dotted stretch to select just that part. You can restyle it, drag its ends, or press Delete to remove only the dots. The rest of the line keeps its own marking. The second line of a buffered bike lane can be selected and changed too.</p>`, ['lateral', 'bike-conflicts']),
     ] },
 
     { title: 'Intersections and roundabouts', topics: [
@@ -413,6 +441,9 @@
 <li><em>Move or turn an opening:</em> Drag one of its outer-edge handles. Hold down Shift to slide it without turning.</li>
 <li><em>Change an approach’s lanes:</em> Click the approach’s number, then change its settings in the panel.</li>
 <li><em>Round a corner:</em> Drag the corner’s handle. Drag it all the way in for a square corner.</li>
+<li><em>Curve an approach:</em> Drag the square handle beside its opening to curve both directions together. Double-click the handle to straighten it.</li>
+<li><em>Curve one direction of an approach:</em> Click the approach’s number. Each direction of a two-way approach has a square handle of its own beside the approach’s handle. Drag it to curve just those lanes; the other direction stays put, and a road connected to that direction turns to meet it. Double-click the handle, or click Reset Incoming Curve or Reset Outgoing Curve, to undo that direction’s curve.</li>
+<li><em>Make it concrete:</em> Choose Concrete from the Pavement menu in the panel. It stays on the ground.</li>
 <li><em>Move the whole intersection:</em> Drag its pavement.</li>
 <li><em>Delete it:</em> Click Delete in the panel.</li>
 </ul>
@@ -487,14 +518,18 @@
 <li>Search by name or code, then choose a sign.</li>
 <li>Click Add Sign, click where the sign stands, then click where you want its face.</li>
 </ol>
+<p class="note"><strong>Note:</strong> To click the face first and then where the sign stands, select “Place sign face first” in Settings {icon:settings}.</p>
 <p>Click a sign to select it, then do any of the following:</p>
 <ul>
 <li><em>Change its legend:</em> Enter route numbers or words in the panel.</li>
-<li><em>Move it:</em> Drag the face or the arrow tip.</li>
+<li><em>Move it:</em> Drag the face or an arrow tip. You can drag any sign’s tip, even one that isn’t selected.</li>
 <li><em>Rotate the face:</em> Drag the “Face rotation” slider.</li>
 <li><em>Turn the arrowhead:</em> Drag the handle beside the arrow tip.</li>
+<li><em>Point it at more places:</em> Click Add Arrow, then click each new arrow tip location. Press Escape when you’re done. Each arrow has its own tip and rotation handle.</li>
+<li><em>Remove one arrow:</em> Click its tip, then click Remove Arrow or press Delete. A sign always keeps at least one arrow.</li>
 <li><em>Make it bigger or smaller:</em> Change “Callout size.”</li>
 <li><em>Delete it:</em> Click Delete, or press Delete on your keyboard.</li>
+<li><em>Copy it as a picture:</em> Click Copy as PNG, then paste it into another app. The picture shows the sign’s face (and every sign in its assembly) upright, with a transparent background. With no sign selected, it copies the sign you chose. If the browser doesn’t allow copying pictures, the PNG is downloaded instead.</li>
 </ul>
 <p class="tip"><strong>Tip:</strong> Click the star {icon:star} on a sign in the picker to keep it at the top.</p>`, ['custom-signs', 'assemblies']),
 
@@ -517,6 +552,7 @@
 <li><em>Copy a sign:</em> Select it, then click Duplicate.</li>
 <li><em>Line up a sign in its space:</em> Choose an option from the Alignment menu.</li>
 <li><em>Remove a sign:</em> Drag it onto Remove.</li>
+<li><em>Copy the whole assembly as a picture:</em> Click Copy as PNG.</li>
 </ul>
 <p>To go back, click Back to Signs.</p>`, ['signs']),
     ] },
@@ -638,6 +674,22 @@
 <li><em>Delete them:</em> Press Delete.</li>
 </ul>`, ['select', 'undo']),
 
+      T('measure', 'Measure distances', `
+<p>You can measure the distance between any two points on a sheet. Measurements stay on the sheet until you remove them.</p>
+<ol>
+<li>Click Measure {icon:straighten} in the toolbar.</li>
+<li>Click one point, then click the next. Or drag from one point to the other.
+<p>Points snap to road edges and lane lines. Hold down Shift to keep the line at 45° steps.</p></li>
+</ol>
+<p>With Measure open, do any of the following:</p>
+<ul>
+<li><em>Change the unit:</em> Choose a unit from the Unit menu. It applies to the selected measurement and the next ones you make.</li>
+<li><em>Move an end:</em> Drag either end of a measurement. Or click its label, click an end, and press the arrow keys (Shift to move farther).</li>
+<li><em>Remove a measurement:</em> Click its label, then press Delete or click Remove. Click Remove All to remove every measurement on the sheet.</li>
+<li><em>Hide measurements:</em> Deselect “Show measurements” in Settings {icon:settings}. They still show while Measure is open.</li>
+</ul>
+<p class="note"><strong>Note:</strong> Measurements need the sheet’s scale, and they don’t appear in downloads.</p>`, ['set-scale']),
+
       T('undo', 'Undo, redo, and clear', `
 <p>Do any of the following:</p>
 <ul>
@@ -676,6 +728,8 @@
 <li><em>See the sheet through your drawing:</em> Drag the “Drawing opacity” slider.</li>
 <li><em>Lighten or darken pavement:</em> Drag the “Pavement darkness” slider.</li>
 <li><em>Make sign arrows thicker or thinner:</em> Drag the “Sign arrow thickness” slider.</li>
+<li><em>Place a sign’s face before its arrow:</em> Select “Place sign face first.”</li>
+<li><em>Hide measurements:</em> Deselect “Show measurements.”</li>
 <li><em>Drive on the left:</em> Select “Left-hand traffic.” Your roads stay in place; traffic reverses.</li>
 <li><em>Turn keyboard shortcuts off:</em> Choose “Undo/Redo only” or None from the Keybinds menu.</li>
 <li><em>Change a keyboard shortcut:</em> Click Shortcuts, click a shortcut, then press the new keys. Press Delete to clear it.</li>
@@ -689,10 +743,12 @@
 <table>
 <thead><tr><th scope="col">Action</th><th scope="col">Shortcut</th></tr></thead>
 <tbody>
+<tr><td>Open Projects</td><td>P</td></tr>
 <tr><td>Open Sheets, Elements, Markings, Intersections, Signs, Simulator, or Levels</td><td>1–7</td></tr>
 <tr><td>Open Download</td><td>8</td></tr>
 <tr><td>Switch between dark and light mode</td><td>9</td></tr>
 <tr><td>Open Select</td><td>0</td></tr>
+<tr><td>Open Measure</td><td>U</td></tr>
 <tr><td>Add a road</td><td>R</td></tr>
 <tr><td>Add a median</td><td>M</td></tr>
 <tr><td>Add a bike lane</td><td>B</td></tr>

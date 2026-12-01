@@ -81,7 +81,12 @@
 .signOverlay button { position:absolute; pointer-events:auto; touch-action:none; }
 .signHit { padding:0; background:transparent; cursor:move; border:2px solid transparent; }
 .signHit.selected { border-color:#ffc72c; }
-.signPost { width:18px; height:18px; padding:0; background:transparent; border:0; transform:translate(-50%,-50%); cursor:grab; }
+/* The selected sign's arrow tips: yellow rings, so the arrowhead shows through;
+   the chosen one of several arrows is ringed. Other signs' tips take a press
+   without showing anything. */
+.signPost { width:16px; height:16px; padding:0; border:3px solid #ffdf00; border-radius:50%; background:rgba(255,223,0,.25); box-shadow:0 0 0 1px #665900, inset 0 0 0 1px #665900; transform:translate(-50%,-50%); cursor:grab; }
+.signPost.selected { outline:2px solid #252628; outline-offset:2px; }
+.signTip { width:18px; height:18px; padding:0; border:0; background:transparent; transform:translate(-50%,-50%); cursor:grab; }
 .signOverlay.drawing button { pointer-events:none; }
 .signOverlay svg { width:100%; height:100%; overflow:visible; }
 @media (max-width:768px) { #signPicker { width:calc(100vw - 1rem); padding:.6rem; } #signPicker .iconGrid { gap:.5rem; padding:.5rem; } }
@@ -104,3 +109,4 @@
 @media (max-width:768px) { #signAssemblyEditor { width:100%; } }
 .signArrowRotate { position: absolute; transform: translate(-50%,-50%); pointer-events: auto; cursor: grab; }
 #signText { min-width: 0; flex: 1; resize: vertical; font: inherit; }
+.signOverlay .signPost:focus-visible, .signOverlay .signTip:focus-visible { outline:2px solid var(--textColor); outline-offset:3px; }

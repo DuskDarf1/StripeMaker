@@ -64,7 +64,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   exported.sheets[0].data.futureFeature={points:[{x:12,y:34}]};
   exported.sheets[0].data.roads[0].futureRoadProperty={value:7};
   await page.evaluate(()=>{StripeMaker.settings.set('signArrowWeight',80);StripeMaker.settings.set('drawingOpacity',70);});
-  await page.click('button[aria-controls="sheetsMenu"]');
+  await page.click('button[aria-controls="projectsMenu"]');
   await page.locator('#projectFile').setInputFiles({name:'project.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(exported))});
   await page.waitForFunction(()=>document.getElementById('projectImportStatus').textContent.startsWith('Imported'));
   const after=await page.evaluate(()=>StripeMaker.projectJSON.snapshot());

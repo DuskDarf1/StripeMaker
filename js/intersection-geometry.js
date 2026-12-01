@@ -25,7 +25,7 @@
   const width = (a, incoming, index) => a.laneDetails?.[(incoming ? a.inLanes : a.outLanes)?.[index]]?.width ?? (incoming ? a.width : (a.outWidth ?? a.width));
   const widthsBefore = (a,incoming,count) => Array.from({length:count},(_,i)=>width(a,incoming,i)).reduce((sum,w)=>sum+w,0);
   const local = (a, d, along = 0) => {
-    const {p,n}=approachFrame(a,along);
+    const {p,n}=approachFrame(a,along,d);
     return add(p,mul(n,d));
   };
   // The approach anchor is the divider/left edge. Curve the physical middle
@@ -33,9 +33,9 @@
   const centerOffset=a=>(side(a,true)+side(a,false))/2;
   const approachCenter=a=>add(a,mul(axes(a).n,centerOffset(a)));
   const baseApproach=a=>{
-    if(!a.approachCurve)return a;
+    if(!a.approachCurve)return a.sideCurves?{...a,sideCurves:null}:a;
     const axis=a.approachCurve.axis,n=axes({angle:axis}).n;
-    return {...a,...sub(approachCenter(a),mul(n,centerOffset(a))),angle:axis,approachCurve:null};
+    return {...a,...sub(approachCenter(a),mul(n,centerOffset(a))),angle:axis,approachCurve:null,sideCurves:null};
   };
   function conflictHub(item) {
     const approaches=item.approaches.map(baseApproach),centers=approaches.map(approachCenter),hits=[];
@@ -69,7 +69,7 @@
     const curve=a.approachCurve,mouth=approachCenter(a),u=axes(a).u,inner=axes({angle:curve.endAngle??curve.axis}).u;
     return [mouth,sub(mouth,mul(u,curve.pull)),add(curve.end,mul(inner,curve.span/3)),curve.end];
   }
-  function approachFrame(a,along=0) {
+  function baseFrame(a,along=0) {
     const mouth=axes(a),curve=a.approachCurve;
     if(!curve||along>=0)return {p:add(a,mul(mouth.u,along)),...mouth};
     const inner=axes({angle:curve.endAngle??curve.axis}),span=curve.span,c=centerOffset(a);
@@ -79,15 +79,88 @@
     const u=mul(unit(derivative),-1),n={x:-u.y,y:u.x};
     return {p:sub(center,mul(n,c)),u,n};
   }
-  function approachLine(a,d,from=0,to=-(a.approachCurve?.span??0)) {
-    const count=a.approachCurve?Math.min(256,Math.max(16,Math.ceil(Math.abs(to-from)/2))):1;
+  // Each direction of a two-way approach can carry its own curve, with one
+  // handle that works like the whole approach's: a.sideCurves = { span,
+  // incoming?: edit, outgoing?: edit }, edit = { turn, pull } (degrees from
+  // the approach angle, feet). The direction's mouth turns about the middle of
+  // its own carriageway to that tangent, and the handle's pull sets the first
+  // control point. The rest of the curve follows the shared centerline (the
+  // whole-approach approachCurve, or the straight approach) offset to that
+  // middle, plus the cubic Bernstein displacement of that control point, so
+  // the inner end stays put and an unedited direction is exactly as before.
+  // The span (mouth to conflict area) is kept current by normalize(). Editing
+  // geometry, not a prescribed alignment.
+  const twoWay=a=>a.incoming>0&&a.outgoing>0;
+  const curveSpan=a=>a.approachCurve?.span??a.sideCurves?.span??0;
+  const sideCurved=a=>Boolean(twoWay(a)&&a.sideCurves&&(a.sideCurves.incoming||a.sideCurves.outgoing)&&a.sideCurves.span>0);
+  const isCurved=a=>Boolean(a.approachCurve||sideCurved(a));
+  const sideEdit=(a,incoming)=>sideCurved(a)?a.sideCurves[incoming?'incoming':'outgoing']:null;
+  // The mouth tangent of one direction (where its road attaches).
+  const sideAngle=(a,incoming)=>degrees(a.angle+(sideEdit(a,incoming)?.turn??0));
+  // Middle of one direction's carriageway, as an offset from the anchor.
+  const carriageCenter=(a,incoming)=>(incoming?-gap(a)/2+side(a,true):gap(a)/2+side(a,false))/2;
+  function baseCenter(a,t) {
+    if(a.approachCurve) {
+      const points=curveControls(a),z=1-t;
+      const derivative=add(add(mul(sub(points[1],points[0]),3*z*z),mul(sub(points[2],points[1]),6*z*t)),mul(sub(points[3],points[2]),3*t*t));
+      const u=mul(unit(derivative),-1);
+      return {p:sample(points,t),u,n:{x:-u.y,y:u.x}};
+    }
+    const {u,n}=axes(a);
+    return {p:sub(approachCenter(a),mul(u,t*a.sideCurves.span)),u,n};
+  }
+  const offsetCenter=(a,incoming,t)=>{const base=baseCenter(a,t);return add(base.p,mul(base.n,carriageCenter(a,incoming)-centerOffset(a)));};
+  // The unedited first control vector of a direction's curve: a third of its
+  // derivative at the mouth, as a cubic's would be.
+  const defaultControl=(a,incoming)=>mul(sub(offsetCenter(a,incoming,1e-4),offsetCenter(a,incoming,0)),1/3e-4);
+  function sideCenter(a,incoming,t) {
+    let p=offsetCenter(a,incoming,t);
+    const edit=sideEdit(a,incoming);
+    if(edit) {
+      const z=1-t,u=axes({angle:sideAngle(a,incoming)}).u;
+      const shift=sub(mul(u,-(edit.pull??0)),defaultControl(a,incoming));
+      p=add(p,mul(shift,3*z*z*t));
+    }
+    return p;
+  }
+  function sideFrame(a,incoming,along) {
+    const span=curveSpan(a),c=carriageCenter(a,incoming);
+    if(along>=0) {
+      const {u,n}=axes({angle:sideAngle(a,incoming)});
+      return {p:sub(add(sideCenter(a,incoming,0),mul(u,along)),mul(n,c)),u,n};
+    }
+    const t=clamp(-along/span,0,1),h=1e-4,p=sideCenter(a,incoming,t);
+    const u=unit(sub(sideCenter(a,incoming,Math.max(0,t-h)),sideCenter(a,incoming,Math.min(1,t+h)))),n={x:-u.y,y:u.x};
+    const point=-along>span?add(p,mul(u,along+span)):p;
+    return {p:sub(point,mul(n,c)),u,n};
+  }
+  // `d` (the offset across the approach) picks the direction's own curve.
+  // Inside the gap between them (the double yellow or median) the two
+  // curves blend, so the median and its nose stay in one piece.
+  function approachFrame(a,along=0,d) {
+    if(d==null||!sideCurved(a))return baseFrame(a,along);
+    const pick=incoming=>sideEdit(a,incoming)?sideFrame(a,incoming,along):baseFrame(a,along);
+    const g=gap(a)/2;
+    if(d<=-g||g<1e-9&&d<0)return pick(true);
+    if(d>=g||g<1e-9)return pick(false);
+    // Within a foot of either edge (the edge line and the surface's 8-inch
+    // padding inside it) the frame stays rigid to that direction's own curve;
+    // a smoothstep across the rest of the gap does all the stretching, so the
+    // padding is even on both sides however far the directions spread.
+    const rigid=Math.min(1,g/4),f=clamp((d+g-rigid)/(2*(g-rigid)),0,1),w=f*f*(3-2*f),fi=pick(true),fo=pick(false);
+    const point=add(mul(add(fi.p,mul(fi.n,d)),1-w),mul(add(fo.p,mul(fo.n,d)),w));
+    const u=unit(add(mul(fi.u,1-w),mul(fo.u,w))),n={x:-u.y,y:u.x};
+    return {p:sub(point,mul(n,d)),u,n};
+  }
+  function approachLine(a,d,from=0,to=-curveSpan(a)) {
+    const count=isCurved(a)?Math.min(256,Math.max(16,Math.ceil(Math.abs(to-from)/2))):1;
     return Array.from({length:count+1},(_,i)=>{
-      const along=from+(to-from)*i/count,frame=approachFrame(a,along);
+      const along=from+(to-from)*i/count,frame=approachFrame(a,along,d);
       return {...add(frame.p,mul(frame.n,d)),tangent:mul(frame.u,to>=from?1:-1)};
     });
   }
   function localLine(a,coordinates) {
-    if(!a.approachCurve)return coordinates.map(([d,along=0])=>local(a,d,along));
+    if(!isCurved(a))return coordinates.map(([d,along=0])=>local(a,d,along));
     const out=[];
     for(let i=0;i<coordinates.length;i++) {
       const p=coordinates[Math.max(0,i-1)],q=coordinates[i];
@@ -124,9 +197,48 @@
     Object.assign(a,{x:proposed.x,y:proposed.y,angle,approachCurve:proposed.approachCurve});
   }
   function straightenApproach(a) {
+    delete a.sideCurves;
     if(!a.approachCurve)return;
     const center=approachCenter(a);a.angle=a.approachCurve.axis;
     Object.assign(a,sub(center,mul(axes(a).n,centerOffset(a))));delete a.approachCurve;
+  }
+  const withSpan=(item,a)=>({...a,sideCurves:{...a.sideCurves,span:a.sideCurves?.span||approachSpan(item,a)}});
+  // One square handle per direction, beside the whole approach's handle: it
+  // sits on that direction's mouth tangent at its pull.
+  function sideCurveHandle(item,a,incoming) {
+    const b=withSpan(item,a),from=sideCenter(b,incoming,0),edit=sideEdit(b,incoming);
+    const control=edit?mul(axes({angle:sideAngle(b,incoming)}).u,-edit.pull):defaultControl(b,incoming);
+    return {from,p:add(from,control)};
+  }
+  // Neither direction may fold over itself or cross the other one.
+  function validSides(a) {
+    if(!sideCurved(a))return true;
+    const span=curveSpan(a),g=gap(a)/2,count=48;
+    const offsets=[side(a,true),-g,g,side(a,false)];
+    const lines=offsets.map(d=>Array.from({length:count+1},(_,i)=>local(a,d,-span*i/count)));
+    for(let i=0;i<=count;i++) {
+      const frame=baseFrame(a,-span*i/count);
+      for(let j=1;j<lines.length;j++)if(dot(sub(lines[j][i],lines[j-1][i]),frame.n)< -1e-6)return false;
+      if(i)for(const line of lines)if(dot(sub(line[i],line[i-1]),frame.u)>=-1e-9)return false;
+    }
+    return true;
+  }
+  const MAX_SIDE_TURN=75;
+  function setSideCurve(item,a,incoming,delta) {
+    if(!twoWay(a))return false;
+    const baseline=withSpan(item,item.approaches.find(b=>b.id===a.id)??a),key=incoming?'incoming':'outgoing';
+    const h=sideCurveHandle(item,baseline,incoming),outward=sub(h.from,add(h.p,delta)),pull=length(outward);
+    if(pull<.5)return false;
+    const turn=((Math.atan2(outward.y,outward.x)*180/Math.PI-baseline.angle)%360+540)%360-180;
+    const next={turn:clamp(turn,-MAX_SIDE_TURN,MAX_SIDE_TURN),pull:Math.min(pull,curveSpan(baseline)*1.5)};
+    const sideCurves={...baseline.sideCurves,[key]:next};
+    if(!validSides({...baseline,sideCurves}))return false;
+    a.sideCurves=sideCurves;return true;
+  }
+  function resetSideCurve(a,incoming) {
+    if(!a.sideCurves)return;
+    delete a.sideCurves[incoming?'incoming':'outgoing'];
+    if(!a.sideCurves.incoming&&!a.sideCurves.outgoing)delete a.sideCurves;
   }
   // Besides the center median between the two directions, an approach can split
   // lanes going the same way with more medians (channelizing islands):
@@ -188,6 +300,10 @@
     }
     const configs=item.approaches.map(a=>a.approachCurve?approachCurveConfig(item,a):null);
     item.approaches.forEach((a,i)=>{if(configs[i]){a.approachCurve={...a.approachCurve,...configs[i]};boundPull(a);}});
+    for(const a of item.approaches)if(a.sideCurves) {
+      if(!twoWay(a)||!a.sideCurves.incoming&&!a.sideCurves.outgoing)delete a.sideCurves;
+      else a.sideCurves.span=approachSpan(item,a);
+    }
     for (const m of item.movements) {
       const a = item.approaches.find((a) => a.id === m.from),
         b = item.approaches.find((a) => a.id === m.to);
@@ -332,11 +448,11 @@
     return best;
   }
   function curvedCorner(a,b,margin) {
-    const span=Math.max(a.approachCurve?.span??0,b.approachCurve?.span??0,length(sub(a,b))),extension=Math.max(Math.abs(side(a,true)-side(a,false)),Math.abs(side(b,true)-side(b,false)))*2;
+    const span=Math.max(curveSpan(a),curveSpan(b),length(sub(a,b))),extension=Math.max(Math.abs(side(a,true)-side(a,false)),Math.abs(side(b,true)-side(b,false)))*2;
     const edgePath=(approach,incoming)=>{
       const d=side(approach,incoming,margin);
-      if(!approach.approachCurve)return measured([edge(approach,incoming,margin),local(approach,d,-(span+extension))]);
-      const points=approachLine(approach,d);points.push(local(approach,d,-approach.approachCurve.span-extension));return measured(points);
+      if(!isCurved(approach))return measured([edge(approach,incoming,margin),local(approach,d,-(span+extension))]);
+      const points=approachLine(approach,d);points.push(local(approach,d,-curveSpan(approach)-extension));return measured(points);
     };
     const pa=edgePath(a,false),pb=edgePath(b,true),hit=boundaryMeeting(pa,pb);
     if(!hit) {
@@ -350,7 +466,7 @@
     const before=pa.points.slice(0,sa.index).concat([sa.p]),after=pb.points.slice(0,sb.index).concat([sb.p]).reverse();
     let middle=[hit.p],center=hit.p,radius=0;
     if(trim>.001) {
-      const virtual=(source,at)=>({...source,x:at.p.x,y:at.p.y,angle:degrees(Math.atan2(-at.u.y,-at.u.x)*180/Math.PI),incoming:0,outgoing:0,approachCurve:null});
+      const virtual=(source,at)=>({...source,x:at.p.x,y:at.p.y,angle:degrees(Math.atan2(-at.u.y,-at.u.x)*180/Math.PI),incoming:0,outgoing:0,approachCurve:null,sideCurves:null});
       const fillet=straightCorner(virtual(a,sa),virtual(b,sb),0);middle=fillet.points;center=fillet.center;radius=fillet.radius;
     }
     const points=[...before,...middle,...after].filter((p,i,all)=>!i||length(sub(p,all[i-1]))>1e-8);
@@ -361,7 +477,7 @@
     let byMargin=byOther.get(b);if(!byMargin)byOther.set(b,byMargin=new Map());
     const key=JSON.stringify([a,b,margin]),cached=byMargin.get(margin);
     if(cached?.key===key)return cached.result;
-    const result=a.approachCurve||b.approachCurve?curvedCorner(a,b,margin):straightCorner(a,b,margin);byMargin.set(margin,{key,result});return result;
+    const result=isCurved(a)||isCurved(b)?curvedCorner(a,b,margin):straightCorner(a,b,margin);byMargin.set(margin,{key,result});return result;
   }
   const outlineCache=new WeakMap();
   function outline(item, margin = 0) {
@@ -372,7 +488,10 @@
     for (let i = 0; i < roads.length; i++) {
       const a = roads[i],
         b = roads[(i + 1) % roads.length];
-      points.push(edge(a, true, margin), ...corner(a, b, margin).points);
+      // A direction turned at its own mouth breaks the opening's straight line
+      // at the gap between the two directions.
+      if (sideCurved(a)) points.push(edge(a, true, margin), local(a, -gap(a) / 2, 0), local(a, gap(a) / 2, 0), ...corner(a, b, margin).points);
+      else points.push(edge(a, true, margin), ...corner(a, b, margin).points);
     }
     outlineCache.set(item,{key,points});return points;
   }
@@ -847,11 +966,11 @@
   // Follow the actual lane offsets into the conflict area. Join their inner
   // tangents with a cubic, rather than treating a curved approach as a ray.
   function curvedMovement(item,m,a,b,inside) {
-    if(!a.approachCurve&&!b.approachCurve)return null;
+    if(!isCurved(a)&&!isCurved(b))return null;
     const laneLine=(end,incoming,f)=>{
       const index=(incoming?end.inLanes:end.outLanes).indexOf(incoming?m.input:m.output);
       const offset=dot(sub(ridingLane(end,incoming,index),end),axes(end).n);
-      const span=end.approachCurve?.span??Math.max(0,dot(end,axes(end).u)-throat(item,end));
+      const span=curveSpan(end)||Math.max(0,dot(end,axes(end).u)-throat(item,end));
       return approachLine(end,offset,0,-span*f);
     };
     for(const fraction of [1,.85,.65,.45,.35,.25,.15]) {
@@ -1186,6 +1305,10 @@
       if (!a.incoming && !a.outgoing) return "Each approach needs at least one lane.";
       if ((a.splits ?? []).some((s) => ![s.width, s.nose].every(Number.isFinite) || s.width < 0))
         return "Enter valid median dimensions.";
+      if (a.sideCurves != null && (typeof a.sideCurves !== "object" || ["incoming", "outgoing"].some((k) => {
+        const e = a.sideCurves[k];
+        return e != null && ![e.turn, e.pull].every(Number.isFinite);
+      }))) return "Enter valid approach curves.";
       if (length(a) < 20 || dot(unit(a), axes(a).u) < 0.25)
         return "Keep approach openings outside the center and facing outward.";
     }
@@ -1246,6 +1369,13 @@
     approachBezierHandle,
     setApproachBezier,
     straightenApproach,
+    isCurved,
+    sideCurved,
+    sideCurveHandle,
+    sideAngle,
+    setSideCurve,
+    resetSideCurve,
+    validSides,
     side,
     edge,
     lane,

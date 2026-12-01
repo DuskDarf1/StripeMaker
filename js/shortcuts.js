@@ -15,6 +15,7 @@
   const key = (code, ctrl = false, shift = false) => document.dispatchEvent(new KeyboardEvent('keydown', { key: code, metaKey: ctrl && isMac, ctrlKey: ctrl && !isMac, shiftKey: shift, bubbles: true }));
   // [id, label, default keys, action]
   const SHORTCUTS = [
+    ['Projects', 'Projects', 'P', tool('projectsMenu')],
     ['Sheets', 'Sheets', '1', tool('sheetsMenu')],
     ['Elements', 'Elements', '2', tool('elementsEditor')],
     ['Markings', 'Markings', '3', tool('markingsEditor')],
@@ -26,6 +27,7 @@
     ['DarkMode', 'Toggle Dark Mode', '9', click('darkMode')],
     ['OpenHelp', 'Help', 'SHIFT+?', () => app.help?.open()],
     ['Select', 'Select', '0', tool('selectEditor')],
+    ['Measure', 'Measure', 'U', tool('measureEditor')],
     ['AddRoad', 'Add Road', 'R', () => { tool('elementsEditor')(); if (document.getElementById('addRoad').getAttribute('aria-pressed') !== 'true') click('addRoad')(); }],
     ['AddMedian', 'Add Median', 'M', () => { tool('elementsEditor')(); click('addMedian')(); }],
     ['AddBikeLane', 'Add Bike Lane', 'B', click('addBikeLane')],
